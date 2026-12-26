@@ -7,14 +7,18 @@ pub mod header;
 pub mod icons;
 pub mod motion_button;
 pub mod provider_icon;
+pub mod segmented;
 pub mod sidebar;
 
-pub use avatar::{app_badge, repo_avatar, repo_avatar_default, repo_icon, source_avatar};
+pub use avatar::{
+    app_badge, repo_avatar, repo_avatar_default, repo_icon, source_avatar, source_initials_circle,
+};
 pub use badge::{
     PillVariant, branch_chip, language_chip, status_pill, version_pill, visibility_chip,
 };
 pub use card::{property_row, section_header, summary_stat_card};
 pub use header::render_header;
+pub use segmented::{segment_item, segmented_track};
 pub use sidebar::render_sidebar;
 
 use gpui_kit::component::button::ButtonVariants as _;

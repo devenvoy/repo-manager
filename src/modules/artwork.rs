@@ -73,15 +73,10 @@ pub fn is_valid_icon_file(path: &Path) -> bool {
 
     // ICNS is not supported by the image crate, and SVG dimensions may be
     // omitted. Other raster formats must have decodable dimensions.
-    if matches!(ext.to_ascii_lowercase().as_str(), "svg" | "icns")
+    matches!(ext.to_ascii_lowercase().as_str(), "svg" | "icns")
         && (lower_name.contains("icon") || lower_name.contains("app"))
         && !lower_name.contains("logo")
         && !lower_name.contains("brand")
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Returns true if a directory name should be skipped during icon scanning.

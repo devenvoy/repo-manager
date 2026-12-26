@@ -106,7 +106,7 @@ pub fn render_import_dialog<T: 'static>(
 
     // Backdrop with modular CSS styling
     div()
-        .css_modal_backdrop()
+        .css_modal_backdrop(cx.theme())
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation()
         })

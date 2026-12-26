@@ -1,18 +1,24 @@
-//! Three-step project setup shared by new and edited projects.
+//! Two-step project setup modal sheet matching `docs/redesign-app.html`.
 
 mod provider;
 
+use crate::components::icons::close_icon;
 use crate::components::motion_button::Button;
 use crate::components::provider_icon::provider_icon;
 use crate::components::toggle_button;
+use crate::styles::motion::animate_sheet_enter;
+use crate::styles::theme::{is_dark_theme, modal_scrim_color};
 use crate::workspace::{AuthModeChoice, BrowserAuth, ProviderChoice, SavedAccountInfo};
-use gpui_kit::base::{Disableable as _, StyledExt};
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{Context, Entity, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{
+    Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
 use release_desk_core::project::DiskLayout;
 
 pub struct ProjectSetupProps<'a> {
@@ -55,6 +61,65 @@ pub struct ProjectSetupActions<T> {
     pub on_open_token_url: fn(&mut T, &mut Window, &mut Context<T>),
 }
 
+fn layout_tree_card<T: 'static>(
+    id: &'static str,
+    title: &'static str,
+    lines: [&'static str; 3],
+    selected: bool,
+    cx: &Context<T>,
+    on_click: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> impl IntoElement {
+    let border_color = if selected {
+        cx.theme().primary
+    } else {
+        cx.theme().border
+    };
+    let bg_color = if selected {
+        cx.theme().primary.opacity(0.08)
+    } else {
+        cx.theme().background
+    };
+
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex_1()
+        .min_w_0()
+        .p(px(10.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(border_color)
+        .bg(bg_color)
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .active(|s| s.top(px(1.)))
+        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title),
+        )
+        .child(
+            div()
+                .p_2()
+                .rounded(px(6.))
+                .bg(cx.theme().muted.opacity(0.55))
+                .border_1()
+                .border_color(cx.theme().border.opacity(0.7))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .text_size(px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(lines[0])
+                .child(lines[1])
+                .child(lines[2]),
+        )
+}
+
 pub fn render_project_setup<T: 'static>(
     props: ProjectSetupProps<'_>,
     cx: &Context<T>,
@@ -67,154 +132,195 @@ pub fn render_project_setup<T: 'static>(
         on_browse,
         ..
     } = actions;
-    let title = match props.step {
-        0 => "Project name & storage layout",
-        _ => "Git Provider & API Access",
+    let is_dark = is_dark_theme(cx.theme());
+
+    let title = format!(
+        "{} · Step {} of 2",
+        if props.editing {
+            "Edit Project"
+        } else {
+            "New Project"
+        },
+        props.step + 1
+    );
+
+    let body = match props.step {
+        0 => div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_semibold()
+                            .child("Project name"),
+                    )
+                    .child(Input::new(props.name)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_semibold()
+                            .child("Folder on disk"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(Input::new(props.directory)))
+                            .child(
+                                Button::new("browse-directory")
+                                    .label("Choose…")
+                                    .outline()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        on_browse(this, window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_semibold()
+                            .child("Disk layout"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2p5()
+                            .child(layout_tree_card(
+                                "layout-flat",
+                                "Flat",
+                                ["Project/", "├── figcraft/", "└── wordcraft/"],
+                                props.disk_layout == DiskLayout::Flat,
+                                cx,
+                                move |this, cx| on_layout(this, DiskLayout::Flat, cx),
+                            ))
+                            .child(layout_tree_card(
+                                "layout-grouped",
+                                "Grouped",
+                                ["Project/", "└── storytold/", "    └── figcraft/"],
+                                props.disk_layout == DiskLayout::Grouped,
+                                cx,
+                                move |this, cx| on_layout(this, DiskLayout::Grouped, cx),
+                            )),
+                    ),
+            )
+            .into_any_element(),
+        _ => provider::render_provider_step(&props, cx, &actions).into_any_element(),
     };
-    let mut content = div().flex().flex_col().gap_5();
 
-    match props.step {
-        0 => {
-            content = content
-                .child(
-                    Form::new()
-                        .child(Field::new().label("Project name").child(Input::new(props.name)))
-                        .child(Field::new().label("Directory on disk").child(Input::new(props.directory))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Button::new("browse-directory")
-                                .label("Choose folder…")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    on_browse(this, window, cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Each project points to an independent directory on disk."),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .mt_2()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(cx.theme().secondary)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .font_bold()
-                                .text_size(px(13.))
-                                .child("On-Disk Repository Organization"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    "Choose how cloned repository folders will be structured on disk inside this project:",
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .mt_1()
-                                .child(
-                                    toggle_button(
-                                        "layout-grouped",
-                                        "Grouped · owner / repository",
-                                        props.disk_layout == DiskLayout::Grouped,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        on_layout(this, DiskLayout::Grouped, cx)
-                                    })),
-                                )
-                                .child(
-                                    toggle_button(
-                                        "layout-flat",
-                                        "Flat · repository",
-                                        props.disk_layout == DiskLayout::Flat,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        on_layout(this, DiskLayout::Flat, cx)
-                                    })),
-                                ),
-                        ),
-                );
-        }
-        _ => {
-            content = content.child(provider::render_provider_step(&props, cx, &actions));
-        }
-    }
-
-    div()
+    let sheet = div()
+        .occlude()
+        .relative()
+        .w(px(540.))
+        .max_w_full()
+        .rounded(px(11.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .shadow_lg()
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .overflow_y_scrollbar()
-        .p_6()
-        .pb_10()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .h(px(40.))
+                .px_4()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
                 .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(860.))
-                .min_w_0()
-                .gap_6()
+                .items_center()
+                .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.))
-                        .font_bold()
-                        .text_color(cx.theme().primary)
-                        .child(format!(
-                            "{} · STEP {} OF 2",
-                            if props.editing {
-                                "EDIT PROJECT"
-                            } else {
-                                "NEW PROJECT"
-                            },
-                            props.step + 1
-                        )),
+                        .text_size(px(12.5))
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child(title),
                 )
-                .child(div().text_size(px(27.)).font_bold().child(title))
-                .child(content)
                 .child(
-                    div()
-                        .flex()
-                        .gap_3()
-                        .child(
-                            Button::new("setup-back")
-                                .label(if props.step == 0 { "Cancel" } else { "Back" })
-                                .on_click(cx.listener(move |this, _, _, cx| on_back(this, cx))),
-                        )
-                        .child(
-                            Button::new("setup-next")
-                                .label(if props.step == 1 {
-                                    if props.editing {
-                                        "Save project"
-                                    } else {
-                                        "Create project"
-                                    }
-                                } else {
-                                    "Continue"
-                                })
-                                .primary()
-                                .on_click(cx.listener(move |this, _, _, cx| on_next(this, cx))),
-                        ),
+                    Button::new("setup-close-x")
+                        .icon(close_icon().w(px(13.)).h(px(13.)))
+                        .ghost()
+                        .tooltip("Close")
+                        .on_click(cx.listener(move |this, _, _, cx| on_back(this, cx))),
                 ),
         )
+        .child(
+            // Use explicit max_h instead of flex_1().min_h_0() so Taffy never collapses body to 0px!
+            div()
+                .w_full()
+                .max_h(px(460.))
+                .p_4()
+                .overflow_y_scrollbar()
+                .child(body),
+        )
+        .child(
+            div()
+                .px_4()
+                .py_3()
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    Button::new("setup-back")
+                        .label(if props.step == 0 {
+                            "Cancel"
+                        } else {
+                            "← Back"
+                        })
+                        .outline()
+                        .on_click(cx.listener(move |this, _, _, cx| on_back(this, cx))),
+                )
+                .child(
+                    Button::new("setup-next")
+                        .label(if props.step == 1 {
+                            if props.editing {
+                                "Save"
+                            } else {
+                                "Create Project"
+                            }
+                        } else {
+                            "Continue…"
+                        })
+                        .primary()
+                        .on_click(cx.listener(move |this, _, _, cx| on_next(this, cx))),
+                ),
+        );
+
+    div()
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(modal_scrim_color(is_dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_6()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(animate_sheet_enter("project-setup-sheet", sheet))
 }

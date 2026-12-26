@@ -51,7 +51,7 @@ impl ProjectSection {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview",
+            Self::Overview => "Summary",
             Self::Sources => "Sources",
             Self::Repositories => "Repositories",
             Self::Releases => "Releases",

@@ -435,17 +435,25 @@ impl ReleaseDesk {
     }
 
     pub(crate) fn delete_selected_project(&mut self, cx: &mut Context<Self>) {
-        if self.project_section != ProjectSection::Settings {
+        let Some(id) = self.project_properties_id.or(self.selected_project_id) else {
             return;
-        }
+        };
+        let Some(project_name) = self
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+        else {
+            return;
+        };
         if !self.delete_confirm {
             self.delete_confirm = true;
             cx.notify();
             return;
         }
-        let Some(id) = self.selected_project_id else {
+        if self.delete_confirm_input.read(cx).value().trim() != project_name.trim() {
             return;
-        };
+        }
         let mut updated = self.settings.clone();
         updated.projects.retain(|project| project.id != id);
         if let Err(error) = settings::save(&updated) {
@@ -459,7 +467,15 @@ impl ReleaseDesk {
         if let Some(cache) = &self.repo_cache {
             let _ = cache.delete_project(id);
         }
-        self.selected_project_id = None;
+        if self.selected_project_id == Some(id) {
+            self.selected_project_id = None;
+        }
+        if self.expanded_project_id == Some(id) {
+            self.expanded_project_id = None;
+        }
+        if self.project_properties_id == Some(id) {
+            self.project_properties_id = None;
+        }
         self.delete_confirm = false;
         self.set_toast(StatusToast::success(
             "Project removed. Files on disk were left in place.",

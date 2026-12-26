@@ -1,6 +1,6 @@
 //! Release Desk main application state, shell orchestration, and layout rendering.
 
-use crate::colors::hsla;
+use crate::components::motion_button::Button;
 use crate::components::{render_header, render_sidebar};
 use crate::settings::{self, Appearance, Settings, StartView};
 use crate::state::WorkspaceTab;
@@ -10,7 +10,9 @@ use crate::workspace::{
     find_saved_accounts_for_provider,
 };
 use crate::workspace_sources::WorkspaceSource;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -33,6 +35,40 @@ pub(crate) enum NavLocation {
     AppStore,
     AppDetail(String),
     Settings,
+}
+
+fn find_open_settings_window(cx: &mut gpui_kit::App) -> Option<gpui_kit::AnyWindowHandle> {
+    use gpui_kit::base::Root;
+
+    let settings_type = std::any::TypeId::of::<views::settings_window::SettingsWindowView>();
+    cx.windows().into_iter().find(|handle| {
+        handle
+            .update(cx, |_, window, app| {
+                window
+                    .root::<Root>()
+                    .flatten()
+                    .is_some_and(|root| root.read(app).view().entity_type() == settings_type)
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Opens the single modeless Settings utility window, or brings it to the front.
+pub(crate) fn open_settings_window(app: Entity<ReleaseDesk>, cx: &mut gpui_kit::App) {
+    if let Some(handle) = find_open_settings_window(cx) {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        app.update(cx, |this, cx| {
+            this.settings_window_handle = Some(handle);
+            cx.notify();
+        });
+        return;
+    }
+    views::settings_window::SettingsWindowView::open(app.clone(), cx);
+    let handle = find_open_settings_window(cx);
+    app.update(cx, |this, cx| {
+        this.settings_window_handle = handle;
+        cx.notify();
+    });
 }
 
 #[derive(Clone)]
@@ -63,6 +99,7 @@ pub struct ReleaseDesk {
     pub(crate) selected_project_id: Option<u128>,
     pub(crate) project_section: ProjectSection,
     pub(crate) delete_confirm: bool,
+    pub(crate) delete_confirm_input: Entity<InputState>,
     pub(crate) setup_active: bool,
     pub(crate) setup_step: usize,
     pub(crate) editing_project_id: Option<u128>,
@@ -125,6 +162,17 @@ pub struct ReleaseDesk {
     pub(crate) git_update_queue_open: bool,
     pub(crate) git_update_project_id: Option<u128>,
     pub(crate) git_update_queue_scroll: gpui_kit::ScrollHandle,
+    pub(crate) sidebar_open: bool,
+    pub(crate) expanded_project_id: Option<u128>,
+    pub(crate) activity_panel_open: bool,
+    pub(crate) activity_tab: views::activity_panel::ActivityTab,
+    pub(crate) settings_window_handle: Option<gpui_kit::AnyWindowHandle>,
+    pub(crate) project_properties_id: Option<u128>,
+    pub(crate) project_properties_tab: views::project_properties_dialog::ProjectPropertiesTab,
+    pub(crate) cmdk_open: bool,
+    pub(crate) cmdk_search: Entity<InputState>,
+    pub(crate) cmdk_selected_index: usize,
+    pub(crate) import_picker_open: bool,
     pub(crate) project_cache_status: Option<crate::controllers::git_controller::ProjectCacheStatus>,
     pub(crate) workspace_revision: u64,
     pub(crate) workspace_cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -132,6 +180,7 @@ pub struct ReleaseDesk {
     pub(crate) release_state: crate::workspace_releases::ReleaseViewState,
     pub(crate) release_busy: bool,
     pub(crate) release_downloading: std::collections::HashSet<String>,
+    pub(crate) release_expanded: std::collections::HashSet<String>,
     pub(crate) release_queue: Vec<crate::release_queue::DownloadJob>,
     pub(crate) release_queue_open: bool,
     pub(crate) release_queue_scroll: gpui_kit::ScrollHandle,
@@ -146,6 +195,8 @@ pub struct ReleaseDesk {
     pub(crate) last_toast: Option<crate::controllers::job_registry::StatusToast>,
     pub(crate) nav_history: Vec<NavLocation>,
     pub(crate) nav_index: usize,
+    pub(crate) nav_revision: u64,
+    pub(crate) nav_direction: f32,
     pub(crate) secret_store: Arc<OsSecretStore>,
     #[allow(dead_code)]
     pub(crate) auth_uc: AuthenticateProviderUseCase,
@@ -384,6 +435,13 @@ impl ReleaseDesk {
             }
         })
         .detach();
+        let cmdk_search = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Jump to view, window, or command…"));
+        cx.observe(&cmdk_search, |this: &mut Self, _, cx| {
+            this.cmdk_selected_index = 0;
+            cx.notify();
+        })
+        .detach();
         let mut app = Self {
             settings,
             projects,
@@ -391,6 +449,8 @@ impl ReleaseDesk {
             selected_project_id: None,
             project_section: ProjectSection::Overview,
             delete_confirm: false,
+            delete_confirm_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Type project name to confirm")),
             setup_active: false,
             setup_step: 0,
             editing_project_id: None,
@@ -461,6 +521,17 @@ impl ReleaseDesk {
             git_update_queue_open: false,
             git_update_project_id: None,
             git_update_queue_scroll: gpui_kit::ScrollHandle::new(),
+            sidebar_open: true,
+            expanded_project_id: None,
+            activity_panel_open: false,
+            activity_tab: views::activity_panel::ActivityTab::GitUpdates,
+            settings_window_handle: None,
+            project_properties_id: None,
+            project_properties_tab: views::project_properties_dialog::ProjectPropertiesTab::General,
+            cmdk_open: false,
+            cmdk_search,
+            cmdk_selected_index: 0,
+            import_picker_open: false,
             project_cache_status: None,
             workspace_revision: 0,
             workspace_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -468,6 +539,7 @@ impl ReleaseDesk {
             release_state: Default::default(),
             release_busy: false,
             release_downloading: Default::default(),
+            release_expanded: Default::default(),
             release_queue: Vec::new(),
             release_queue_open: false,
             release_queue_scroll: gpui_kit::ScrollHandle::new(),
@@ -480,6 +552,8 @@ impl ReleaseDesk {
             last_toast: None,
             nav_history: vec![initial_loc],
             nav_index: 0,
+            nav_revision: 0,
+            nav_direction: 1.0,
             secret_store,
             auth_uc,
             selected_saved_account: None,
@@ -560,6 +634,8 @@ impl ReleaseDesk {
         }
         self.nav_history.push(loc.clone());
         self.nav_index = self.nav_history.len() - 1;
+        self.nav_revision = self.nav_revision.wrapping_add(1);
+        self.nav_direction = 1.0;
         self.apply_nav_location(loc, cx);
         cx.notify();
     }
@@ -595,6 +671,7 @@ impl ReleaseDesk {
             NavLocation::Project(id, section) => {
                 self.tab = WorkspaceTab::ProjectHub;
                 self.selected_project_id = Some(id);
+                self.expanded_project_id = Some(id);
                 self.project_section = section;
                 self.setup_active = false;
             }
@@ -773,6 +850,8 @@ impl ReleaseDesk {
     pub(crate) fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.nav_index > 0 {
             self.nav_index -= 1;
+            self.nav_revision = self.nav_revision.wrapping_add(1);
+            self.nav_direction = -1.0;
             let loc = self.nav_history[self.nav_index].clone();
             self.apply_nav_location(loc, cx);
             cx.notify();
@@ -782,6 +861,8 @@ impl ReleaseDesk {
     pub(crate) fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.nav_index + 1 < self.nav_history.len() {
             self.nav_index += 1;
+            self.nav_revision = self.nav_revision.wrapping_add(1);
+            self.nav_direction = 1.0;
             let loc = self.nav_history[self.nav_index].clone();
             self.apply_nav_location(loc, cx);
             cx.notify();
@@ -797,48 +878,25 @@ impl ReleaseDesk {
         Theme::change(mode, None, cx);
         Theme::sync_scrollbar_appearance(cx);
         let is_dark = mode.is_dark();
+        let accent = self.settings.accent;
         Theme::update(cx, |theme| {
-            if is_dark {
-                theme.background = hsla(216.0 / 360.0, 0.23, 0.086, 1.0);
-                theme.secondary = hsla(219.0 / 360.0, 0.21, 0.13, 1.0);
-                theme.border = hsla(218.0 / 360.0, 0.20, 0.22, 1.0);
-                theme.primary = hsla(232.0 / 360.0, 1.0, 0.78, 1.0);
-                theme.primary_foreground = hsla(225.0 / 360.0, 0.32, 0.09, 1.0);
-                theme.foreground = hsla(215.0 / 360.0, 0.22, 0.93, 1.0);
-                theme.muted_foreground = hsla(216.0 / 360.0, 0.17, 0.65, 1.0);
-                theme.muted = hsla(229.0 / 360.0, 0.35, 0.21, 1.0);
-                theme.success = hsla(150.0 / 360.0, 0.58, 0.60, 1.0);
-                theme.warning = hsla(38.0 / 360.0, 0.86, 0.62, 1.0);
-                theme.danger = hsla(5.0 / 360.0, 1.0, 0.75, 1.0);
-                theme.info = theme.primary;
-            } else {
-                theme.background = hsla(216.0 / 360.0, 0.23, 0.96, 1.0);
-                theme.secondary = hsla(0.0, 0.0, 1.0, 1.0);
-                theme.border = hsla(218.0 / 360.0, 0.20, 0.87, 1.0);
-                theme.primary = hsla(232.0 / 360.0, 0.72, 0.52, 1.0);
-                theme.primary_foreground = hsla(0.0, 0.0, 1.0, 1.0);
-                theme.foreground = hsla(218.0 / 360.0, 0.28, 0.12, 1.0);
-                theme.muted_foreground = hsla(216.0 / 360.0, 0.14, 0.40, 1.0);
-                theme.muted = hsla(232.0 / 360.0, 0.73, 0.94, 1.0);
-                theme.success = hsla(151.0 / 360.0, 0.68, 0.28, 1.0);
-                theme.warning = hsla(35.0 / 360.0, 1.0, 0.30, 1.0);
-                theme.danger = hsla(5.0 / 360.0, 0.71, 0.40, 1.0);
-                theme.info = theme.primary;
-            }
-            theme.tokens.popover = theme.secondary.into();
-            theme.button = theme.secondary;
-            theme.button_foreground = theme.foreground;
-            theme.button_primary = theme.primary;
-            theme.button_primary_foreground = theme.primary_foreground;
-            theme.button_primary_hover =
-                hsla(232.0 / 360.0, 0.90, if is_dark { 0.83 } else { 0.47 }, 1.0);
-            theme.button_primary_active =
-                hsla(232.0 / 360.0, 0.90, if is_dark { 0.70 } else { 0.40 }, 1.0);
-            theme.tokens.button_primary = theme.button_primary.into();
-            theme.tokens.button_primary_hover = theme.button_primary_hover.into();
-            theme.tokens.button_primary_active = theme.button_primary_active.into();
-            theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
+            crate::styles::apply_theme(theme, is_dark, accent);
         });
+    }
+
+    pub(crate) fn set_accent(
+        &mut self,
+        accent: crate::styles::AccentPreset,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.accent = accent;
+        let _ = settings::save(&self.settings);
+        self.apply_appearance(window, cx);
+        self.set_toast(crate::controllers::job_registry::StatusToast::success(
+            format!("Accent changed to {}", accent.label()),
+        ));
+        cx.notify();
     }
 
     pub(crate) fn set_appearance(
@@ -857,11 +915,25 @@ impl ReleaseDesk {
     }
 
     pub(crate) fn dismiss_active_dialog(&mut self, cx: &mut Context<Self>) {
-        if self.repository_action_dialog.is_some() {
+        if self.cmdk_open {
+            self.cmdk_open = false;
+            cx.notify();
+        } else if self.delete_confirm {
+            self.delete_confirm = false;
+            cx.notify();
+        } else if self.project_properties_id.take().is_some() {
+            cx.notify();
+        } else if self.repository_action_dialog.is_some() {
             self.cancel_repository_action(cx);
         } else if self.import_dialog.is_some() {
             self.cancel_import_dialog(cx);
+        } else if self.import_picker_open {
+            self.import_picker_open = false;
+            cx.notify();
         } else if self.selected_store_image.take().is_some() {
+            cx.notify();
+        } else if self.activity_panel_open {
+            self.activity_panel_open = false;
             cx.notify();
         } else if self.git_update_queue_open {
             self.git_update_queue_open = false;
@@ -880,6 +952,131 @@ impl ReleaseDesk {
             cx.notify();
         }
     }
+
+    fn sidebar_project_statuses(
+        &self,
+    ) -> std::collections::HashMap<u128, crate::components::sidebar::ProjectSidebarStatus> {
+        let mut statuses = std::collections::HashMap::with_capacity(self.projects.len());
+        for project in &self.projects {
+            let Some(runtime) = self.jobs.project(project.id) else {
+                continue;
+            };
+            let mut updates = 0usize;
+            let mut issues = 0usize;
+            for key in project.selected_repo_keys() {
+                if let Some(entry) = runtime.repo(&key) {
+                    let row = entry.row_summary();
+                    if row.has_update {
+                        updates += 1;
+                    }
+                    if row.has_failed
+                        || !entry.record().stale_locks.is_empty()
+                        || entry.is_incomplete()
+                    {
+                        issues += 1;
+                    }
+                }
+            }
+            statuses.insert(
+                project.id,
+                crate::components::sidebar::ProjectSidebarStatus { updates, issues },
+            );
+        }
+        statuses
+    }
+
+    fn hub_project_healths(&self) -> std::collections::HashMap<u128, views::hub::HubProjectHealth> {
+        let mut healths = std::collections::HashMap::with_capacity(self.projects.len());
+        for project in &self.projects {
+            // Prefer the first source's cached org avatar (matching `docs/redesign-app.html`).
+            let mut health = views::hub::HubProjectHealth {
+                artwork_path: project
+                    .sources
+                    .iter()
+                    .find_map(|source| source.avatar_cache_request().map(|(_, path)| path)),
+                ..Default::default()
+            };
+
+            if let Some(runtime) = self.jobs.project(project.id) {
+                health.last_checked_at = runtime.last_checked_at;
+                for key in project.selected_repo_keys() {
+                    if let Some(entry) = runtime.repo(&key) {
+                        if health.artwork_path.is_none() {
+                            health.artwork_path = entry.presentation().icon_path.clone();
+                        }
+                        let row = entry.row_summary();
+                        let has_stale_lock = !entry.record().stale_locks.is_empty();
+                        let has_other_issue = row.has_failed || entry.is_incomplete();
+                        if has_stale_lock {
+                            health.locks += 1;
+                        } else if has_other_issue {
+                            health.issues += 1;
+                        } else if row.has_update {
+                            health.updates += 1;
+                        } else if row.is_checked {
+                            health.clean += 1;
+                        }
+                    }
+                }
+            }
+            healths.insert(project.id, health);
+        }
+        healths
+    }
+
+    fn build_breadcrumbs(&self) -> Vec<crate::components::header::Breadcrumb> {
+        use crate::components::header::{Breadcrumb, BreadcrumbTarget};
+        match self.tab {
+            WorkspaceTab::AppStore => {
+                if let Some(app_title) = self
+                    .selected_app_id
+                    .as_deref()
+                    .and_then(|id| self.store_items.iter().find(|item| item.key == id))
+                    .map(crate::store_catalog::StoreApp::display_name)
+                {
+                    vec![
+                        Breadcrumb::link("App Store", BreadcrumbTarget::AppStore),
+                        Breadcrumb::current(app_title),
+                    ]
+                } else {
+                    vec![Breadcrumb::current("App Store")]
+                }
+            }
+            WorkspaceTab::Settings => vec![Breadcrumb::current("Settings")],
+            WorkspaceTab::ProjectHub => {
+                if self.setup_active {
+                    let label = if self.editing_project_id.is_some() {
+                        "Edit Project"
+                    } else {
+                        "New Project"
+                    };
+                    vec![
+                        Breadcrumb::link("Projects", BreadcrumbTarget::ProjectHub),
+                        Breadcrumb::current(label),
+                    ]
+                } else if let Some(project) = self
+                    .selected_project_id
+                    .and_then(|id| self.projects.iter().find(|p| p.id == id))
+                {
+                    let section_label = match self.project_section {
+                        ProjectSection::Settings => "Project Settings",
+                        other => other.label(),
+                    };
+                    vec![
+                        Breadcrumb::link("Projects", BreadcrumbTarget::ProjectHub),
+                        Breadcrumb::link(
+                            project.name.clone(),
+                            BreadcrumbTarget::ProjectOverview(project.id),
+                        ),
+                        Breadcrumb::current(section_label),
+                    ]
+                } else {
+                    vec![Breadcrumb::current("Projects")]
+                }
+            }
+            _ => vec![Breadcrumb::current("Workspace")],
+        }
+    }
 }
 
 impl Render for ReleaseDesk {
@@ -894,32 +1091,18 @@ impl Render for ReleaseDesk {
                 .detach();
             }
         }
-        let store_detail_title = self
-            .selected_app_id
-            .as_deref()
-            .and_then(|id| self.store_items.iter().find(|item| item.key == id))
-            .map(crate::store_catalog::StoreApp::display_name);
-        let (location_title, project_name) = match self.tab {
-            WorkspaceTab::AppStore => (store_detail_title.as_deref().unwrap_or("App Store"), None),
-            WorkspaceTab::Settings => ("Settings", None),
-            WorkspaceTab::ProjectHub => {
-                if self.setup_active {
-                    if self.editing_project_id.is_some() {
-                        ("Edit Project", None)
-                    } else {
-                        ("New Project", None)
-                    }
-                } else if let Some(project) = self
-                    .selected_project_id
-                    .and_then(|id| self.projects.iter().find(|p| p.id == id))
-                {
-                    (self.project_section.label(), Some(project.name.as_str()))
-                } else {
-                    ("Projects", None)
-                }
-            }
-            _ => ("Workspace", None),
-        };
+        let breadcrumbs = self.build_breadcrumbs();
+        let project_statuses = self.sidebar_project_statuses();
+        let store_updates_count = self
+            .store_install_states
+            .values()
+            .filter(|state| {
+                matches!(
+                    state,
+                    release_desk_core::app_catalog::AppActionState::UpdateAvailable { .. }
+                )
+            })
+            .count();
 
         let content = match self.tab {
             WorkspaceTab::AppStore => views::render_store(
@@ -969,6 +1152,9 @@ impl Render for ReleaseDesk {
                 cx,
                 |this: &mut Self, appearance, window, cx| {
                     this.set_appearance(appearance, window, cx);
+                },
+                |this: &mut Self, accent, window, cx| {
+                    this.set_accent(accent, window, cx);
                 },
                 |this: &mut Self, start_view, cx| {
                     this.settings.start_view = start_view;
@@ -1222,6 +1408,7 @@ impl Render for ReleaseDesk {
                                 views::project_releases::ReleaseShelfControls {
                                     busy: self.release_busy || self.release_type_busy,
                                     downloading: &self.release_downloading,
+                                    expanded_rows: &self.release_expanded,
                                     project_id: self.selected_project_id.unwrap_or_default(),
                                     queue: &self.release_queue,
                                     queue_open: self.release_queue_open,
@@ -1262,6 +1449,12 @@ impl Render for ReleaseDesk {
                                         );
                                     }
                                 },
+                                |row_key, this: &mut Self, cx| {
+                                    if !this.release_expanded.remove(&row_key) {
+                                        this.release_expanded.insert(row_key);
+                                    }
+                                    cx.notify();
+                                },
                                 |this: &mut Self, cx| this.toggle_release_queue(cx),
                                 |key, this: &mut Self, cx| this.cancel_release_download(key, cx),
                             )
@@ -1293,12 +1486,22 @@ impl Render for ReleaseDesk {
                             cx.notify();
                         },
                         |this: &mut Self, cx| {
-                            this.navigate_to(NavLocation::ProjectHub, cx);
+                            this.project_properties_id = this.selected_project_id;
+                            this.project_properties_tab =
+                                views::project_properties_dialog::ProjectPropertiesTab::General;
+                            cx.notify();
                         },
                         |this: &mut Self, window, cx| {
                             this.begin_setup(this.selected_project_id, window, cx)
                         },
-                        |this: &mut Self, cx| this.delete_selected_project(cx),
+                        |this: &mut Self, window, cx| {
+                            this.delete_confirm = true;
+                            this.delete_confirm_input.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        },
                         |this: &mut Self, window, cx| this.import_local_repositories(window, cx),
                         |this: &mut Self, cx| this.clear_selected_project_cache(cx),
                         |this: &mut Self, cx| this.recreate_selected_project_icons(cx),
@@ -1308,8 +1511,11 @@ impl Render for ReleaseDesk {
                     )
                     .into_any_element()
                 } else {
+                    let hub_healths = self.hub_project_healths();
                     views::render_hub(
                         &self.projects,
+                        &hub_healths,
+                        self.settings.hub_display_mode,
                         cx,
                         |this: &mut Self, window, cx| this.begin_setup(None, window, cx),
                         |id, this: &mut Self, cx| {
@@ -1318,67 +1524,220 @@ impl Render for ReleaseDesk {
                                 cx,
                             );
                         },
+                        |layout, this: &mut Self, cx| {
+                            if this.settings.hub_display_mode != layout {
+                                this.settings.hub_display_mode = layout;
+                                let _ = settings::save(&this.settings);
+                                cx.notify();
+                            }
+                        },
                     )
                     .into_any_element()
                 }
             }
         };
 
-        let body_row = div()
+        let active_jobs_count = self
+            .git_update_queue
+            .iter()
+            .filter(|job| !job.status.is_terminal())
+            .count()
+            + self
+                .release_queue
+                .iter()
+                .filter(|job| job.is_active())
+                .count();
+
+        let settings_open = self
+            .settings_window_handle
+            .is_some_and(|handle| cx.windows().contains(&handle));
+
+        let mut body_row = div()
             .flex()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .size_full()
-            .relative()
-            .child(render_sidebar(
-                self.tab,
-                self.projects.len(),
-                cx,
-                |this: &mut Self, tab, cx| {
-                    let loc = match tab {
-                        WorkspaceTab::AppStore => NavLocation::AppStore,
-                        WorkspaceTab::Settings => NavLocation::Settings,
-                        _ => NavLocation::ProjectHub,
-                    };
-                    this.navigate_to(loc, cx);
+            .overflow_hidden()
+            .relative();
+        if self.sidebar_open {
+            body_row = body_row.child(render_sidebar(
+                crate::components::sidebar::SidebarProps {
+                    current_tab: self.tab,
+                    projects: &self.projects,
+                    project_statuses: &project_statuses,
+                    selected_project_id: self.selected_project_id,
+                    expanded_project_id: self.expanded_project_id,
+                    active_section: self.project_section,
+                    properties_project_id: self.project_properties_id,
+                    store_updates_count,
+                    active_jobs_count,
+                    activity_open: self.activity_panel_open,
+                    settings_open,
                 },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(render_header(
-                        self.nav_index > 0,
-                        self.nav_index + 1 < self.nav_history.len(),
-                        location_title,
-                        project_name,
-                        cx,
-                        |this: &mut Self, cx| this.go_back(cx),
-                        |this: &mut Self, cx| this.go_forward(cx),
-                        |this: &mut Self, cx| this.navigate_to(NavLocation::ProjectHub, cx),
-                        |this: &mut Self, cx| {
-                            if let Some(id) = this.selected_project_id {
-                                this.navigate_to(
+                crate::components::sidebar::SidebarActions {
+                    on_select_tab: |this: &mut Self, tab, cx| match tab {
+                        WorkspaceTab::AppStore => this.navigate_to(NavLocation::AppStore, cx),
+                        WorkspaceTab::Settings => {
+                            let entity = cx.entity().clone();
+                            cx.defer(move |cx| open_settings_window(entity, cx));
+                        }
+                        _ => this.navigate_to(NavLocation::ProjectHub, cx),
+                    },
+                    on_toggle_project: |this: &mut Self, pid, cx| {
+                        if this.expanded_project_id == Some(pid) {
+                            this.expanded_project_id = None;
+                            cx.notify();
+                        } else if this.selected_project_id == Some(pid) {
+                            this.expanded_project_id = Some(pid);
+                            cx.notify();
+                        } else {
+                            this.navigate_to(
+                                NavLocation::Project(pid, ProjectSection::Overview),
+                                cx,
+                            );
+                        }
+                    },
+                    on_select_project_section: |this: &mut Self, pid, section, cx| {
+                        this.navigate_to(NavLocation::Project(pid, section), cx);
+                    },
+                    on_open_project_properties: |this: &mut Self, pid, cx| {
+                        this.project_properties_id = Some(pid);
+                        this.project_properties_tab =
+                            views::project_properties_dialog::ProjectPropertiesTab::General;
+                        cx.notify();
+                    },
+                    on_new_project: |this: &mut Self, window, cx| {
+                        this.begin_setup(None, window, cx);
+                    },
+                    on_open_activity: |this: &mut Self, cx| {
+                        this.activity_panel_open = !this.activity_panel_open;
+                        cx.notify();
+                    },
+                },
+                cx,
+            ));
+        }
+        let on_hub_root = self.tab == WorkspaceTab::ProjectHub
+            && !self.setup_active
+            && self.selected_project_id.is_none();
+        let toolbar_actions = on_hub_root.then(|| {
+            let can_import = !self.projects.is_empty();
+            let mut import_btn = Button::new("toolbar-hub-import").label("Import…").outline();
+            if can_import {
+                import_btn = import_btn.on_click(cx.listener(|this: &mut Self, _, window, cx| {
+                    if this.projects.len() == 1 {
+                        let first_id = this.projects[0].id;
+                        this.navigate_to(
+                            NavLocation::Project(first_id, ProjectSection::Overview),
+                            cx,
+                        );
+                        this.import_local_repositories(window, cx);
+                    } else if this.projects.len() > 1 {
+                        this.import_picker_open = true;
+                        cx.notify();
+                    }
+                }));
+            } else {
+                import_btn = import_btn
+                    .disabled(true)
+                    .tooltip("Create a project first to import local repositories");
+            }
+            let new_btn = Button::new("toolbar-hub-new-project")
+                .icon(crate::components::icons::plus_icon())
+                .label("New Project…")
+                .primary()
+                .on_click(cx.listener(|this: &mut Self, _, window, cx| {
+                    this.begin_setup(None, window, cx);
+                }));
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .flex_shrink_0()
+                .child(import_btn)
+                .child(new_btn)
+                .into_any_element()
+        });
+        let body_row = body_row.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(render_header(
+                    crate::components::header::HeaderProps {
+                        sidebar_open: self.sidebar_open,
+                        can_go_back: self.nav_index > 0,
+                        can_go_forward: self.nav_index + 1 < self.nav_history.len(),
+                        breadcrumbs: &breadcrumbs,
+                        active_jobs_count,
+                        activity_open: self.activity_panel_open,
+                        toolbar_actions,
+                    },
+                    crate::components::header::HeaderActions {
+                        on_toggle_sidebar: |this: &mut Self, cx| {
+                            this.sidebar_open = !this.sidebar_open;
+                            cx.notify();
+                        },
+                        on_back: |this: &mut Self, cx| this.go_back(cx),
+                        on_forward: |this: &mut Self, cx| this.go_forward(cx),
+                        on_navigate: |this: &mut Self, target, cx| {
+                            use crate::components::header::BreadcrumbTarget;
+                            match target {
+                                BreadcrumbTarget::ProjectHub => {
+                                    this.navigate_to(NavLocation::ProjectHub, cx)
+                                }
+                                BreadcrumbTarget::AppStore => {
+                                    this.navigate_to(NavLocation::AppStore, cx)
+                                }
+                                BreadcrumbTarget::ProjectOverview(id) => this.navigate_to(
                                     NavLocation::Project(id, ProjectSection::Overview),
                                     cx,
-                                );
+                                ),
                             }
                         },
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .size_full()
-                            .child(content),
-                    ),
-            );
+                        on_open_activity: |this: &mut Self, cx| {
+                            this.activity_panel_open = !this.activity_panel_open;
+                            cx.notify();
+                        },
+                        on_cmdk: |this: &mut Self, window, cx| {
+                            this.cmdk_open = true;
+                            this.cmdk_selected_index = 0;
+                            this.cmdk_search.update(cx, |s, cx| {
+                                s.set_value("", window, cx);
+                                s.focus(window, cx);
+                            });
+                            cx.notify();
+                        },
+                    },
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(crate::styles::animate_page_enter(
+                            format!("page-enter-{}", self.nav_revision),
+                            self.nav_direction,
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .size_full()
+                                .child(content),
+                        )),
+                ),
+        );
 
         let mut root = div()
             .flex()
@@ -1392,9 +1751,23 @@ impl Render for ReleaseDesk {
             .on_action(cx.listener(|_, _: &crate::menu::CloseWindow, window, _| {
                 window.remove_window();
             }))
-            .on_action(cx.listener(|this, _: &crate::menu::OpenSettings, _, cx| {
-                this.navigate_to(NavLocation::Settings, cx);
+            .on_action(cx.listener(|_, _: &crate::menu::OpenSettings, _, cx| {
+                let entity = cx.entity().clone();
+                cx.defer(move |cx| open_settings_window(entity, cx));
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::menu::OpenCommandPalette, window, cx| {
+                    this.cmdk_open = !this.cmdk_open;
+                    if this.cmdk_open {
+                        this.cmdk_selected_index = 0;
+                        this.cmdk_search.update(cx, |s, cx| {
+                            s.set_value("", window, cx);
+                            s.focus(window, cx);
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::menu::NavProjectHub, _, cx| {
                 this.navigate_to(NavLocation::ProjectHub, cx);
             }))
@@ -1424,12 +1797,17 @@ impl Render for ReleaseDesk {
             }))
             .on_action(
                 cx.listener(|this, _: &crate::menu::ToggleUpdateQueue, _, cx| {
-                    this.toggle_git_update_queue(cx);
+                    this.activity_panel_open = !this.activity_panel_open;
+                    cx.notify();
                 }),
             )
+            .on_action(cx.listener(|this, _: &crate::menu::ToggleSidebar, _, cx| {
+                this.sidebar_open = !this.sidebar_open;
+                cx.notify();
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::menu::ToggleAppearance, window, cx| {
-                    let next = if this.settings.appearance == Appearance::Dark {
+                    let next = if crate::styles::theme::is_dark_theme(cx.theme()) {
                         Appearance::Light
                     } else {
                         Appearance::Dark
@@ -1453,6 +1831,27 @@ impl Render for ReleaseDesk {
         }
 
         root = root.child(body_row);
+
+        if self.import_picker_open && self.projects.len() > 1 {
+            let hub_healths = self.hub_project_healths();
+            root = root.child(views::hub::render_import_project_picker(
+                &self.projects,
+                &hub_healths,
+                cx,
+                |project_id, this: &mut Self, window, cx| {
+                    this.import_picker_open = false;
+                    this.navigate_to(
+                        NavLocation::Project(project_id, ProjectSection::Overview),
+                        cx,
+                    );
+                    this.import_local_repositories(window, cx);
+                },
+                |this: &mut Self, cx| {
+                    this.import_picker_open = false;
+                    cx.notify();
+                },
+            ));
+        }
 
         if let Some(ref dialog) = self.import_dialog {
             root = root.child(views::render_import_dialog(
@@ -1530,6 +1929,180 @@ impl Render for ReleaseDesk {
                 |this: &mut Self, cx| this.toggle_git_update_queue(cx),
                 |key, this: &mut Self, cx| this.cancel_git_update(key, cx),
                 |this: &mut Self, cx| this.cancel_all_git_updates(cx),
+            ));
+        }
+
+        if let Some(project) = self
+            .project_properties_id
+            .and_then(|id| self.projects.iter().find(|p| p.id == id))
+        {
+            let stale_refresh_enabled = self
+                .settings
+                .is_auto_refresh_stale_index_enabled(project.id);
+            root = root.child(
+                views::project_properties_dialog::render_project_properties_dialog(
+                    views::project_properties_dialog::ProjectPropertiesProps {
+                        project,
+                        tab: self.project_properties_tab,
+                        auto_refresh_stale_index: stale_refresh_enabled,
+                        cache_status: self.project_cache_status.as_ref(),
+                    },
+                    views::project_properties_dialog::ProjectPropertiesActions {
+                        on_tab: |this: &mut Self, tab, cx| {
+                            this.project_properties_tab = tab;
+                            cx.notify();
+                        },
+                        on_close: |this: &mut Self, cx| {
+                            this.project_properties_id = None;
+                            cx.notify();
+                        },
+                        on_edit: |this: &mut Self, pid, window, cx| {
+                            this.project_properties_id = None;
+                            this.begin_setup(Some(pid), window, cx);
+                        },
+                        on_import: |this: &mut Self, pid, window, cx| {
+                            this.project_properties_id = None;
+                            if this.selected_project_id != Some(pid) {
+                                this.navigate_to(
+                                    NavLocation::Project(pid, ProjectSection::Overview),
+                                    cx,
+                                );
+                            }
+                            this.import_local_repositories(window, cx);
+                        },
+                        on_clear_cache: |this: &mut Self, pid, cx| {
+                            this.clear_project_cache(pid, cx);
+                        },
+                        on_recreate_icons: |this: &mut Self, pid, cx| {
+                            this.recreate_project_icons(pid, cx);
+                        },
+                        on_toggle_stale_refresh: |this: &mut Self, pid, cx| {
+                            this.toggle_auto_refresh_stale_index(pid, cx);
+                        },
+                        on_request_delete: |this: &mut Self, pid, window, cx| {
+                            this.project_properties_id = Some(pid);
+                            this.delete_confirm = true;
+                            this.delete_confirm_input.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        },
+                    },
+                    cx,
+                ),
+            );
+        }
+
+        if self.delete_confirm
+            && let Some(project) = self
+                .project_properties_id
+                .or(self.selected_project_id)
+                .and_then(|id| self.projects.iter().find(|p| p.id == id))
+        {
+            let name = project.name.clone();
+            root = root.child(views::project_delete_dialog::render_project_delete_dialog(
+                &name,
+                &self.delete_confirm_input,
+                cx,
+                |this: &mut Self, cx| {
+                    this.delete_confirm = false;
+                    cx.notify();
+                },
+                |this: &mut Self, cx| this.delete_selected_project(cx),
+            ));
+        }
+
+        if self.activity_panel_open {
+            root = root.child(views::activity_panel::render_activity_panel(
+                views::activity_panel::ActivityPanelProps {
+                    tab: self.activity_tab,
+                    git_jobs: &self.git_update_queue,
+                    download_jobs: &self.release_queue,
+                },
+                cx,
+                |tab, this: &mut Self, cx| {
+                    this.activity_tab = tab;
+                    cx.notify();
+                },
+                |this: &mut Self, cx| {
+                    this.activity_panel_open = false;
+                    cx.notify();
+                },
+                |key, this: &mut Self, cx| this.cancel_git_update(key, cx),
+                |key, this: &mut Self, cx| this.cancel_release_download(key, cx),
+                |this: &mut Self, cx| {
+                    this.git_update_queue.retain(|j| !j.status.is_terminal());
+                    this.release_queue.retain(|j| j.is_active());
+                    cx.notify();
+                },
+            ));
+        }
+
+        if self.cmdk_open {
+            root = root.child(views::command_palette::render_command_palette(
+                &self.cmdk_search,
+                self.cmdk_selected_index,
+                cx,
+                |delta, this: &mut Self, cx| {
+                    let count = views::command_palette::filtered_commands(
+                        &this.cmdk_search.read(cx).value(),
+                    )
+                    .len();
+                    this.cmdk_selected_index = views::command_palette::step_selection(
+                        this.cmdk_selected_index,
+                        count,
+                        delta,
+                    );
+                    cx.notify();
+                },
+                |cmd, this: &mut Self, window, cx| {
+                    use views::command_palette::PaletteCommand;
+                    this.cmdk_open = false;
+                    match cmd {
+                        PaletteCommand::OpenHub => this.navigate_to(NavLocation::ProjectHub, cx),
+                        PaletteCommand::OpenStore => this.navigate_to(NavLocation::AppStore, cx),
+                        PaletteCommand::NewProject => this.begin_setup(None, window, cx),
+                        PaletteCommand::ProjectProperties => {
+                            if let Some(pid) = this
+                                .selected_project_id
+                                .or_else(|| this.projects.first().map(|p| p.id))
+                            {
+                                this.project_properties_id = Some(pid);
+                                this.project_properties_tab =
+                                    views::project_properties_dialog::ProjectPropertiesTab::General;
+                            } else {
+                                this.set_toast(
+                                    crate::controllers::job_registry::StatusToast::info(
+                                        "Create a project first to view its properties.",
+                                    ),
+                                );
+                            }
+                        }
+                        PaletteCommand::OpenSettings => {
+                            let entity = cx.entity().clone();
+                            cx.defer(move |cx| open_settings_window(entity, cx));
+                        }
+                        PaletteCommand::ToggleActivity => {
+                            this.activity_panel_open = !this.activity_panel_open;
+                        }
+                        PaletteCommand::CheckUpdates => this.check_repository_updates(false, cx),
+                        PaletteCommand::ImportRepos => this.import_local_repositories(window, cx),
+                        PaletteCommand::ToggleTheme => {
+                            let next = if crate::styles::theme::is_dark_theme(cx.theme()) {
+                                Appearance::Light
+                            } else {
+                                Appearance::Dark
+                            };
+                            this.set_appearance(next, window, cx);
+                        }
+                    }
+                    cx.notify();
+                },
+                |this: &mut Self, cx| {
+                    this.cmdk_open = false;
+                    cx.notify();
+                },
             ));
         }
 
@@ -1684,6 +2257,80 @@ mod project_loading_tests {
                 this.last_toast.as_ref().map(|t| t.text.as_str()),
                 Some("Repository check finished.")
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::{ReleaseDesk, SchedulerConfig, open_settings_window};
+    use crate::views::settings_window::SettingsWindowView;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui_kit::test]
+    async fn opening_settings_reuses_single_modeless_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let config = SchedulerConfig {
+                auto_start: false,
+                ..Default::default()
+            };
+            let (_window, view) =
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| ReleaseDesk::new_with_config(config, window, cx))
+                })
+                .unwrap();
+
+            open_settings_window(view.clone(), cx);
+            open_settings_window(view.clone(), cx);
+
+            let settings_type = std::any::TypeId::of::<SettingsWindowView>();
+            let mut settings_windows = 0usize;
+            for handle in cx.windows() {
+                let is_settings = handle
+                    .update(cx, |_, window, app| {
+                        window
+                            .root::<gpui_kit::base::Root>()
+                            .flatten()
+                            .is_some_and(|root| {
+                                root.read(app).view().entity_type() == settings_type
+                            })
+                    })
+                    .unwrap_or(false);
+                if is_settings {
+                    settings_windows += 1;
+                }
+            }
+            assert_eq!(
+                settings_windows, 1,
+                "Settings must reuse one modeless window instead of spawning duplicates"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn escape_dismisses_delete_alert_before_project_properties(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let config = SchedulerConfig {
+            auto_start: false,
+            ..Default::default()
+        };
+        let (_window, view) = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ReleaseDesk::new_with_config(config, window, cx))
+            })
+            .unwrap()
+        });
+
+        view.update(cx, |this, cx| {
+            this.project_properties_id = Some(42);
+            this.delete_confirm = true;
+            this.dismiss_active_dialog(cx);
+            assert!(!this.delete_confirm);
+            assert_eq!(this.project_properties_id, Some(42));
+
+            this.dismiss_active_dialog(cx);
+            assert_eq!(this.project_properties_id, None);
         });
     }
 }

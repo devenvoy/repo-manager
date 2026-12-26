@@ -1,3 +1,4 @@
+use crate::styles::AccentPreset;
 use crate::workspace::WorkspaceProject;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::PathBuf};
@@ -11,11 +12,13 @@ pub struct Settings {
     pub show_archived: bool,
     pub installer_extension: String,
     pub appearance: Appearance,
+    pub accent: AccentPreset,
     pub terms_accepted: bool,
     pub applications_dir: String,
     pub library_dir: String,
     pub start_view: StartView,
     pub hub_view_mode: HubViewMode,
+    pub hub_display_mode: HubDisplayMode,
     pub projects: Vec<WorkspaceProject>,
     #[serde(default)]
     pub auto_fetch_projects: std::collections::HashSet<u128>,
@@ -41,10 +44,18 @@ pub enum HubViewMode {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+pub enum HubDisplayMode {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum Appearance {
     System,
-    #[default]
     Light,
+    #[default]
     Dark,
 }
 
@@ -55,12 +66,14 @@ impl Default for Settings {
             include_prereleases: true,
             show_archived: false,
             installer_extension: "dmg".into(),
-            appearance: Appearance::Light,
+            appearance: Appearance::Dark,
+            accent: AccentPreset::Mono,
             terms_accepted: false,
             applications_dir: "~/Applications".into(),
             library_dir: default_library_dir_string(),
             start_view: StartView::ProjectHub,
             hub_view_mode: HubViewMode::Grouped,
+            hub_display_mode: HubDisplayMode::Grid,
             projects: Vec::new(),
             auto_fetch_projects: std::collections::HashSet::new(),
             auto_refresh_stale_index_projects: std::collections::HashSet::new(),
@@ -148,5 +161,41 @@ mod tests {
         assert_eq!(normalized_extension(" .DMG ").unwrap(), "dmg");
         assert!(normalized_extension("../zip").is_err());
         assert!(normalized_extension("").is_err());
+    }
+
+    #[test]
+    fn appearance_and_accent_defaults_and_serde_are_compatible() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.appearance, Appearance::default());
+        assert_eq!(defaults.appearance, Appearance::Dark);
+        assert_eq!(defaults.accent, AccentPreset::default());
+        assert_eq!(defaults.accent, AccentPreset::Mono);
+
+        // Missing fields fall back to defaults for older settings files.
+        let minimal: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(minimal.appearance, Appearance::Dark);
+        assert_eq!(minimal.accent, AccentPreset::Mono);
+        assert_eq!(minimal.hub_display_mode, HubDisplayMode::Grid);
+
+        for mode in [HubDisplayMode::Grid, HubDisplayMode::List] {
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<HubDisplayMode>(&json).unwrap(), mode);
+        }
+
+        for appearance in [Appearance::System, Appearance::Light, Appearance::Dark] {
+            let json = serde_json::to_string(&appearance).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Appearance>(&json).unwrap(),
+                appearance
+            );
+        }
+
+        for preset in AccentPreset::BUILTINS
+            .into_iter()
+            .chain([AccentPreset::Custom(0xD97745)])
+        {
+            let json = serde_json::to_string(&preset).unwrap();
+            assert_eq!(serde_json::from_str::<AccentPreset>(&json).unwrap(), preset);
+        }
     }
 }

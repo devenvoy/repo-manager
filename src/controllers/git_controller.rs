@@ -39,14 +39,31 @@ enum ProjectCacheEvent {
 
 impl ReleaseDesk {
     pub(crate) fn clear_selected_project_cache(&mut self, cx: &mut Context<Self>) {
-        self.run_project_cache_action(false, cx);
+        if let Some(id) = self.selected_project_id {
+            self.run_project_cache_action_for(id, false, cx);
+        }
     }
 
     pub(crate) fn recreate_selected_project_icons(&mut self, cx: &mut Context<Self>) {
-        self.run_project_cache_action(true, cx);
+        if let Some(id) = self.selected_project_id {
+            self.run_project_cache_action_for(id, true, cx);
+        }
     }
 
-    fn run_project_cache_action(&mut self, recreate: bool, cx: &mut Context<Self>) {
+    pub(crate) fn clear_project_cache(&mut self, project_id: u128, cx: &mut Context<Self>) {
+        self.run_project_cache_action_for(project_id, false, cx);
+    }
+
+    pub(crate) fn recreate_project_icons(&mut self, project_id: u128, cx: &mut Context<Self>) {
+        self.run_project_cache_action_for(project_id, true, cx);
+    }
+
+    fn run_project_cache_action_for(
+        &mut self,
+        target_project_id: u128,
+        recreate: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .project_cache_status
             .as_ref()
@@ -59,8 +76,9 @@ impl ReleaseDesk {
             return;
         }
         let Some(project) = self
-            .selected_project_id
-            .and_then(|id| self.projects.iter().find(|project| project.id == id))
+            .projects
+            .iter()
+            .find(|project| project.id == target_project_id)
             .cloned()
         else {
             return;
@@ -3288,9 +3306,10 @@ mod phase4_cache_and_scheduler_tests {
         });
 
         let menu_count = cx.update(|cx| gpui_kit::base::GlobalState::global(cx).app_menus().len());
+        let expected_menu_count = if cfg!(target_os = "macos") { 6 } else { 5 };
         assert_eq!(
-            menu_count, 5,
-            "desktop menu bar must install File/Release Desk, Edit, View, Tools, Window menus"
+            menu_count, expected_menu_count,
+            "desktop menu bar must install Release Desk + File (macOS) or File, Edit, View, Tools, Window menus"
         );
 
         let temp = tempfile::tempdir().unwrap();

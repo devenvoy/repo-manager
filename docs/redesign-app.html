@@ -1,0 +1,1150 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="mono">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Release Desk — Native Desktop Window &amp; Dialog Architecture</title>
+  <style>
+    /* ==========================================================================
+       RELEASE DESK — TRUE NATIVE DESKTOP ARCHITECTURE
+       Main Document Window + Modeless Utility Windows + Modal Sheets / Dialogs
+       Inspired by macOS AppKit/SwiftUI (HIG) & Windows WinForms/WPF patterns.
+       ========================================================================== */
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+
+      --r-window: 12px;
+      --r-sheet: 11px;
+      --r-card: 9px;
+      --r-control: 6px;
+      --r-chip: 5px;
+      --r-pill: 9999px;
+
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --dur-fast: 110ms;
+      --dur-base: 160ms;
+
+      --z-popover: 20;
+      --z-utility: 30;   /* Modeless floating tool windows (Activity, Preferences) */
+      --z-modal: 40;     /* Modal dialogs / sheets blocking parent only */
+      --z-alert: 55;     /* NSAlert / TaskDialog confirmations */
+      --z-cmdk: 65;      /* Spotlight / Command Palette */
+      --z-toast: 75;
+
+      --sidebar-w: 222px;
+      --toolbar-h: 42px;
+    }
+
+    [data-theme="dark"] {
+      --studio-backdrop: #09090a;
+      --studio-dot: rgba(255, 255, 255, 0.04);
+      --studio-bar: rgba(17, 17, 19, 0.95);
+
+      --bg-app: #111113;
+      --bg-sidebar: #161618;
+      --bg-toolbar: #161618;
+      --bg-surface: #1a1a1d;
+      --bg-surface-raised: #222226;
+      --bg-surface-inset: #0e0e10;
+      --bg-win: #1c1c1f;
+      --bg-win-bar: #232327;
+      --bg-hover: rgba(255, 255, 255, 0.05);
+      --bg-selected: rgba(255, 255, 255, 0.085);
+
+      --border-subtle: rgba(255, 255, 255, 0.065);
+      --border-default: rgba(255, 255, 255, 0.11);
+      --border-strong: rgba(255, 255, 255, 0.20);
+      --icon-ring: rgba(255, 255, 255, 0.12);
+
+      --fg-primary: #f2f2f3;
+      --fg-secondary: #b6b6be;
+      --fg-muted: #868690;
+
+      --ok: #4ade80; --ok-soft: rgba(74,222,128,0.10); --ok-border: rgba(74,222,128,0.24);
+      --warn: #f59e0b; --warn-soft: rgba(245,158,11,0.11); --warn-border: rgba(245,158,11,0.26);
+      --bad: #f87171; --bad-soft: rgba(248,113,113,0.10); --bad-border: rgba(248,113,113,0.28);
+      --bad-solid: #dc2626; --bad-solid-hover: #ef4444;
+
+      --shadow-window: 0 28px 72px rgba(0,0,0,0.72), 0 0 0 1px rgba(255,255,255,0.10);
+      --shadow-float: 0 22px 58px rgba(0,0,0,0.74), 0 0 0 1px rgba(255,255,255,0.15);
+      --shadow-popover: 0 12px 30px rgba(0,0,0,0.58), 0 0 0 1px rgba(255,255,255,0.14);
+      --thumb-shadow: 0 1px 2px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.08);
+      --scrim-bg: rgba(0,0,0,0.48);
+
+      --accent: #f2f2f3; --accent-hover: #ffffff; --accent-fg: #111113;
+      --accent-soft: rgba(255,255,255,0.085); --accent-border: rgba(255,255,255,0.20); --accent-text: #f2f2f3;
+    }
+
+    [data-theme="light"] {
+      --studio-backdrop: #dcdcd9;
+      --studio-dot: rgba(0, 0, 0, 0.05);
+      --studio-bar: rgba(246, 246, 245, 0.95);
+
+      --bg-app: #f6f6f5;
+      --bg-sidebar: #ececeb;
+      --bg-toolbar: #efefee;
+      --bg-surface: #ffffff;
+      --bg-surface-raised: #f4f4f2;
+      --bg-surface-inset: #eaeae7;
+      --bg-win: #f8f8f7;
+      --bg-win-bar: #ededeb;
+      --bg-hover: rgba(0,0,0,0.045);
+      --bg-selected: rgba(0,0,0,0.075);
+
+      --border-subtle: rgba(0,0,0,0.07);
+      --border-default: rgba(0,0,0,0.12);
+      --border-strong: rgba(0,0,0,0.22);
+      --icon-ring: rgba(0,0,0,0.10);
+
+      --fg-primary: #18181b;
+      --fg-secondary: #43434a;
+      --fg-muted: #65656f;
+
+      --ok: #15803d; --ok-soft: rgba(21,128,61,0.08); --ok-border: rgba(21,128,61,0.24);
+      --warn: #b45309; --warn-soft: rgba(180,83,9,0.09); --warn-border: rgba(180,83,9,0.25);
+      --bad: #b91c1c; --bad-soft: rgba(185,28,28,0.08); --bad-border: rgba(185,28,28,0.24);
+      --bad-solid: #dc2626; --bad-solid-hover: #b91c1c;
+
+      --shadow-window: 0 24px 60px rgba(0,0,0,0.16), 0 0 0 1px rgba(0,0,0,0.10);
+      --shadow-float: 0 22px 54px rgba(0,0,0,0.24), 0 0 0 1px rgba(0,0,0,0.14);
+      --shadow-popover: 0 10px 26px rgba(0,0,0,0.14), 0 0 0 1px rgba(0,0,0,0.10);
+      --thumb-shadow: 0 1px 2px rgba(0,0,0,0.10), 0 0 0 1px rgba(0,0,0,0.06);
+      --scrim-bg: rgba(0,0,0,0.22);
+
+      --accent: #18181b; --accent-hover: #27272a; --accent-fg: #fafafa;
+      --accent-soft: rgba(0,0,0,0.065); --accent-border: rgba(0,0,0,0.18); --accent-text: #18181b;
+    }
+
+    [data-accent="copper"][data-theme="dark"] { --accent: #d97745; --accent-hover: #e58856; --accent-fg: #140c08; --accent-soft: rgba(217,119,69,0.14); --accent-border: rgba(217,119,69,0.35); --accent-text: #f09f72; }
+    [data-accent="copper"][data-theme="light"] { --accent: #c25e2c; --accent-hover: #a84f22; --accent-fg: #fff; --accent-soft: rgba(194,94,44,0.10); --accent-border: rgba(194,94,44,0.30); --accent-text: #a84f22; }
+    [data-accent="emerald"][data-theme="dark"] { --accent: #22c55e; --accent-hover: #38d672; --accent-fg: #07140b; --accent-soft: rgba(34,197,94,0.12); --accent-border: rgba(34,197,94,0.32); --accent-text: #5be08b; }
+    [data-accent="emerald"][data-theme="light"] { --accent: #15803d; --accent-hover: #166534; --accent-fg: #fff; --accent-soft: rgba(21,128,61,0.09); --accent-border: rgba(21,128,61,0.28); --accent-text: #166534; }
+
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      font-family: var(--font-sans); font-size: 13px; line-height: 1.42;
+      color: var(--fg-primary); background-color: var(--studio-backdrop);
+      background-image: radial-gradient(var(--studio-dot) 1px, transparent 1px);
+      background-size: 20px 20px; -webkit-font-smoothing: antialiased;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    button, input { font-family: inherit; font-size: inherit; color: inherit; }
+    button { background: none; border: none; cursor: pointer; flex-shrink: 0; }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pretty { text-wrap: pretty; }
+    .min0 { min-width: 0; }
+
+    /* Outer prototype switcher (grouped clearly: Main Views | Separate Windows | Modal Dialogs) */
+    .studio-bar {
+      height: 40px; flex-shrink: 0; background: var(--studio-bar); backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-default); padding: 0 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 90;
+    }
+    .studio-brand { font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .studio-nav { display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+    .studio-nav::-webkit-scrollbar { display: none; }
+    .studio-grp { font-size: 9.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-muted); padding: 0 4px; white-space: nowrap; }
+    .studio-pill { height: 23px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-weight: 500; color: var(--fg-muted); white-space: nowrap; }
+    .studio-pill:hover { color: var(--fg-primary); background: var(--bg-hover); }
+    .studio-pill.active { color: var(--fg-primary); background: var(--bg-surface-raised); box-shadow: var(--thumb-shadow); }
+    .studio-sep { width: 1px; height: 14px; background: var(--border-default); margin: 0 5px; flex-shrink: 0; }
+    .studio-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .swatch-group { display: flex; align-items: center; gap: 4px; padding: 0 6px; height: 23px; border-radius: 5px; border: 1px solid var(--border-default); background: var(--bg-surface); }
+    .swatch-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(128,128,128,0.35); }
+    .swatch-dot.active { transform: scale(1.25); box-shadow: 0 0 0 1.5px var(--fg-primary); }
+    .studio-btn { height: 23px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border-default); background: var(--bg-surface); font-size: 11px; font-weight: 550; color: var(--fg-secondary); white-space: nowrap; }
+    .studio-btn:hover { color: var(--fg-primary); border-color: var(--border-strong); }
+    .studio-btn.active { color: var(--fg-primary); border-color: var(--border-strong); background: var(--bg-surface-raised); }
+
+    /* Desktop Stage (Acts like the user's macOS/Windows desktop holding multiple windows!) */
+    .desktop-stage {
+      flex: 1; min-height: 0; padding: 14px; position: relative;
+      display: flex; align-items: stretch; justify-content: center; gap: 12px; overflow: hidden;
+    }
+    .compare-panel {
+      width: 370px; flex-shrink: 0; background: var(--bg-surface); border: 1px solid var(--border-default);
+      border-radius: var(--r-window); box-shadow: var(--shadow-window); display: flex; flex-direction: column; overflow: hidden; z-index: 5;
+    }
+    .compare-head { height: 36px; padding: 0 12px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--fg-secondary); }
+    .compare-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+    .compare-body img { width: 100%; border-radius: 6px; border: 1px solid var(--border-default); display: block; }
+
+    /* Main Document Window */
+    .app-window {
+      flex: 1; min-width: 0; max-width: 1320px; min-height: 0;
+      background: var(--bg-app); border-radius: var(--r-window);
+      box-shadow: var(--shadow-window); display: flex; overflow: hidden; position: relative;
+    }
+
+    /* Native macOS / Windows Traffic Lights */
+    .traffic-lights { display: flex; gap: 7px; align-items: center; flex-shrink: 0; }
+    .tl { width: 11px; height: 11px; border-radius: 50%; border: none; padding: 0; cursor: pointer; }
+    .tl-r { background: #ff5f57; } .tl-y { background: #febc2e; } .tl-g { background: #28c840; }
+    .tl-off { background: rgba(128,128,128,0.28); cursor: default; }
+
+    /* Sidebar (Clean — NO duplicate Project Settings entry! Properties opens as a real dialog!) */
+    .sidebar { width: var(--sidebar-w); flex-shrink: 0; background: var(--bg-sidebar); border-right: 1px solid var(--border-subtle); display: flex; flex-direction: column; min-height: 0; user-select: none; }
+    .sidebar-top { height: var(--toolbar-h); padding: 0 13px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
+    .brand-chip { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; letter-spacing: -0.01em; }
+    .brand-mark { width: 18px; height: 18px; border-radius: 4px; background: var(--accent); color: var(--accent-fg); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 8px; display: flex; flex-direction: column; gap: 14px; }
+    .nav-group { display: flex; flex-direction: column; gap: 1px; }
+    .nav-group-label { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-muted); padding: 0 8px 4px; display: flex; align-items: center; justify-content: space-between; }
+    .nav-item { height: 27px; padding: 0 8px; border-radius: var(--r-control); display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--fg-secondary); text-align: left; width: 100%; }
+    .nav-item:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .nav-item.active { background: var(--bg-selected); color: var(--fg-primary); font-weight: 600; }
+    .nav-icon { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.78; }
+    .nav-item.active .nav-icon { opacity: 1; }
+    .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-count { font-size: 11px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+    .nav-count.warn { color: var(--warn); }
+
+    .proj-children { margin-left: 14px; padding-left: 8px; border-left: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 1px; margin-top: 2px; margin-bottom: 5px; }
+    .proj-child { height: 24px; padding: 0 7px; border-radius: 5px; display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--fg-muted); width: 100%; text-align: left; }
+    .proj-child:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .proj-child.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .mono-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--fg-muted); opacity: 0.65; }
+    .mono-dot.warn { background: var(--warn); opacity: 1; }
+
+    .sidebar-footer { border-top: 1px solid var(--border-subtle); padding: 8px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
+    .activity-bar { height: 28px; padding: 0 8px; border-radius: var(--r-control); background: var(--bg-surface); border: 1px solid var(--border-default); display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 550; color: var(--fg-primary); width: 100%; }
+    .activity-bar:hover, .activity-bar.active { background: var(--bg-surface-raised); border-color: var(--border-strong); }
+    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
+    .foot-meta { display: flex; justify-content: space-between; align-items: center; padding: 3px 8px 0; font-size: 10px; color: var(--fg-muted); }
+
+    /* Main Column */
+    .main-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg-app); }
+    .toolbar { height: var(--toolbar-h); flex-shrink: 0; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-subtle); padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .toolbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .toolbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .breadcrumbs { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-muted); min-width: 0; }
+    .crumb-btn { color: var(--fg-muted); font-size: 12px; }
+    .crumb-btn:hover { color: var(--fg-primary); }
+    .crumb-cur { color: var(--fg-primary); font-weight: 600; }
+    .cmdk-btn { height: 26px; padding: 0 6px 0 8px; border-radius: var(--r-control); background: var(--bg-surface-inset); border: 1px solid var(--border-default); font-size: 11.5px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 7px; }
+    .cmdk-btn:hover { border-color: var(--border-strong); color: var(--fg-secondary); }
+    .kbd { font-family: var(--font-mono); font-size: 10px; color: var(--fg-muted); background: var(--bg-surface); border: 1px solid var(--border-default); padding: 0 4px; border-radius: 4px; line-height: 1.5; }
+
+    .viewport { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .scroll-pane { flex: 1; min-height: 0; overflow-y: auto; }
+
+    /* Constrained Measures (Anti-Stretch) */
+    .wrap-hub { width: 100%; max-width: 980px; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
+    .wrap-summary { width: 100%; max-width: 920px; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
+    .wrap-sources { width: 100%; max-width: 820px; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
+    .wrap-releases { width: 100%; max-width: 940px; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 14px; }
+    .wrap-store { width: 100%; max-width: 960px; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
+
+    /* Real Icon & Avatar Framing */
+    .app-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; box-shadow: inset 0 0 0 1px var(--icon-ring); aspect-ratio: 1 / 1; }
+    .app-icon svg { width: 100%; height: 100%; display: block; }
+    .ai-22 { width: 22px; height: 22px; border-radius: 5px; }
+    .ai-26 { width: 26px; height: 26px; border-radius: 6px; }
+    .ai-32 { width: 32px; height: 32px; border-radius: 7px; }
+    .ai-38 { width: 38px; height: 38px; border-radius: 9px; }
+    .ai-44 { width: 44px; height: 44px; border-radius: 10px; }
+    .ai-56 { width: 56px; height: 56px; border-radius: 13px; }
+    .org-avatar { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--icon-ring); aspect-ratio: 1 / 1; }
+    .org-avatar svg { width: 100%; height: 100%; display: block; }
+    .oa-34 { width: 34px; height: 34px; } .oa-40 { width: 40px; height: 40px; }
+
+    /* Primitives */
+    .btn { height: 28px; padding: 0 11px; border-radius: var(--r-control); font-size: 12px; font-weight: 550; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; border: 1px solid transparent; width: auto; flex-shrink: 0; transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; }
+    .btn-icon { width: 26px; height: 26px; padding: 0; }
+    .btn-primary { background: var(--accent); color: var(--accent-fg); }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary { background: var(--bg-surface); color: var(--fg-primary); border-color: var(--border-default); }
+    .btn-secondary:hover { background: var(--bg-surface-raised); border-color: var(--border-strong); }
+    .btn-ghost { color: var(--fg-secondary); }
+    .btn-ghost:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .btn-ghost:disabled { opacity: 0.35; cursor: not-allowed; }
+    .btn-danger-outline { color: var(--bad); border-color: var(--bad-border); }
+    .btn-danger-outline:hover { background: var(--bad-soft); }
+    .btn-danger-solid { background: var(--bad-solid); color: #fff; }
+    .btn-danger-solid:hover { background: var(--bad-solid-hover); }
+    .btn-danger-solid:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .segmented { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--bg-surface-inset); border: 1px solid var(--border-subtle); flex-shrink: 0; }
+    .seg { height: 22px; padding: 0 9px; border-radius: 5px; font-size: 11.5px; font-weight: 500; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .seg:hover { color: var(--fg-primary); }
+    .seg.active { background: var(--bg-surface-raised); color: var(--fg-primary); font-weight: 600; box-shadow: var(--thumb-shadow); }
+    .seg-n { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+    .dot-ok { background: var(--ok); } .dot-warn { background: var(--warn); } .dot-bad { background: var(--bad); } .dot-muted { background: var(--fg-muted); opacity: 0.6; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 6px; border-radius: var(--r-pill); font-size: 10.5px; font-weight: 550; background: var(--bg-surface-inset); border: 1px solid var(--border-default); color: var(--fg-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+    .badge-bad { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-border); }
+    .chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: var(--r-chip); font-size: 11px; color: var(--fg-secondary); background: var(--bg-surface-inset); border: 1px solid var(--border-subtle); white-space: nowrap; flex-shrink: 0; }
+
+    .input { height: 28px; padding: 0 9px; border-radius: var(--r-control); background: var(--bg-surface-inset); border: 1px solid var(--border-default); color: var(--fg-primary); font-size: 12px; width: 100%; }
+    .input::placeholder { color: var(--fg-muted); }
+    .input:focus { outline: none; border-color: var(--border-strong); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .input-wrap { position: relative; display: flex; align-items: center; }
+    .input-wrap .i-search { position: absolute; left: 8px; width: 13px; height: 13px; color: var(--fg-muted); pointer-events: none; }
+    .input-wrap .input { padding-left: 27px; }
+
+    .surface { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-card); overflow: hidden; }
+    .s-head { padding: 8px 13px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--fg-secondary); background: var(--bg-surface-raised); }
+    .s-row { padding: 10px 13px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .s-row:last-child { border-bottom: none; }
+    .s-row-main { flex: 1; min-width: 0; }
+    .s-row-title { font-size: 12.5px; font-weight: 550; color: var(--fg-primary); }
+    .s-row-sub { font-size: 11.5px; color: var(--fg-muted); margin-top: 1px; }
+
+    .switch { width: 32px; height: 18px; border-radius: 999px; background: var(--bg-surface-inset); border: 1px solid var(--border-strong); position: relative; flex-shrink: 0; }
+    .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg-secondary); transition: transform var(--dur-fast) var(--ease-out); }
+    .switch.on { background: var(--accent); border-color: var(--accent); }
+    .switch.on::after { transform: translateX(14px); background: var(--accent-fg); }
+
+    .notice { padding: 9px 12px; border-radius: var(--r-control); border: 1px solid var(--border-default); background: var(--bg-surface); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .notice-warn { background: var(--warn-soft); border-color: var(--warn-border); }
+    .notice-bad { background: var(--bad-soft); border-color: var(--bad-border); }
+    .notice-ok { background: var(--ok-soft); border-color: var(--ok-border); }
+    .notice-title { font-size: 12px; font-weight: 600; color: var(--fg-primary); }
+    .notice-sub { font-size: 11.5px; color: var(--fg-secondary); }
+
+    .row { display: flex; align-items: center; gap: 7px; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .col { display: flex; flex-direction: column; gap: 6px; }
+    .hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 310px)); gap: 12px; }
+    .summary-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 12px; align-items: start; }
+    .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 380px)); gap: 12px; }
+    .store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 440px)); gap: 12px; }
+
+    .card { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-card); padding: 14px; }
+    .card-click { cursor: pointer; }
+    .card-click:hover { background: var(--bg-surface-raised); border-color: var(--border-strong); }
+    .card-dashed { border-style: dashed; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--fg-muted); min-height: 124px; width: 100%; }
+    .card-dashed:hover { color: var(--fg-primary); border-color: var(--border-strong); background: var(--bg-hover); }
+    .progress-track { height: 3px; width: 100%; border-radius: 999px; background: var(--bg-surface-inset); overflow: hidden; }
+    .progress-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+    .health-bar { display: flex; height: 3px; border-radius: 999px; overflow: hidden; gap: 1px; background: var(--bg-surface-inset); }
+
+    /* Fork/Tower Repositories Split */
+    .split-full { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+    .rail { width: 280px; flex-shrink: 0; border-right: 1px solid var(--border-subtle); background: var(--bg-sidebar); display: flex; flex-direction: column; min-height: 0; }
+    .rail-head { padding: 9px 10px; border-bottom: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
+    .rail-list { flex: 1; min-height: 0; overflow-y: auto; }
+    .repo-item { width: 100%; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 9px; text-align: left; }
+    .repo-item:hover { background: var(--bg-hover); }
+    .repo-item.selected { background: var(--bg-selected); box-shadow: inset 2px 0 0 var(--accent); }
+    .repo-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+
+    .inspector { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg-app); }
+    .inspector-head { padding: 13px 20px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-shrink: 0; }
+    .inspector-tabs { padding: 0 20px; border-bottom: 1px solid var(--border-subtle); display: flex; gap: 18px; flex-shrink: 0; }
+    .i-tab { padding: 8px 1px; font-size: 12px; font-weight: 550; color: var(--fg-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+    .i-tab:hover { color: var(--fg-primary); }
+    .i-tab.active { color: var(--fg-primary); border-bottom-color: var(--accent); }
+    .inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 24px; }
+    .inspector-inner { width: 100%; max-width: 780px; display: flex; flex-direction: column; gap: 12px; }
+    .inspector-foot { height: 27px; padding: 0 16px; border-top: 1px solid var(--border-subtle); background: var(--bg-sidebar); font-size: 10.5px; color: var(--fg-muted); display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+
+    .commit-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+    .commit-table th { text-align: left; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-muted); padding: 6px 10px; border-bottom: 1px solid var(--border-default); }
+    .commit-table td { padding: 7px 10px; border-bottom: 1px solid var(--border-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .commit-table tr:last-child td { border-bottom: none; }
+    .commit-table tbody tr:hover { background: var(--bg-hover); }
+
+    .rel-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+    .rel-table th { text-align: left; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-muted); padding: 8px 12px; border-bottom: 1px solid var(--border-default); background: var(--bg-surface-raised); }
+    .rel-table td { padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+    .rel-row { cursor: pointer; }
+    .rel-row:hover { background: var(--bg-hover); }
+    .rel-expand td { background: var(--bg-surface-inset); padding: 10px 14px 12px 50px; }
+
+    .popover-anchor { position: relative; display: inline-flex; }
+    .popover-menu { position: absolute; top: calc(100% + 5px); right: 0; min-width: 192px; padding: 4px; border-radius: 8px; background: var(--bg-surface); box-shadow: var(--shadow-popover); z-index: var(--z-popover); display: flex; flex-direction: column; gap: 1px; }
+    .menu-item { height: 27px; padding: 0 8px; border-radius: 5px; font-size: 12px; color: var(--fg-secondary); display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; }
+    .menu-item:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .menu-item.active { background: var(--bg-selected); color: var(--fg-primary); font-weight: 600; }
+
+    /* ==========================================================================
+       SEPARATE NATIVE UTILITY WINDOWS (Modeless! Draggable! No dimming scrim!)
+       (macOS Preferences Window / Activity Window / WinForms Show() tool window)
+       ========================================================================== */
+    .utility-window {
+      position: fixed; background: var(--bg-win); border-radius: var(--r-window);
+      box-shadow: var(--shadow-float); display: flex; flex-direction: column; overflow: hidden;
+      z-index: var(--z-utility); animation: winPop var(--dur-base) var(--ease-out);
+    }
+    .win-titlebar {
+      height: 36px; padding: 0 12px; background: var(--bg-win-bar);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      cursor: grab; user-select: none; flex-shrink: 0;
+    }
+    .win-titlebar:active { cursor: grabbing; }
+    .win-title { font-size: 12px; font-weight: 600; color: var(--fg-primary); text-align: center; flex: 1; }
+    .win-kind { font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-muted); background: var(--bg-surface-inset); border: 1px solid var(--border-subtle); padding: 1px 5px; border-radius: 4px; }
+
+    /* macOS Preferences Icon Toolbar Tabs */
+    .prefs-tabs {
+      display: flex; justify-content: center; gap: 6px; padding: 8px 14px;
+      background: var(--bg-win-bar); border-bottom: 1px solid var(--border-subtle); flex-shrink: 0;
+    }
+    .prefs-tab {
+      min-width: 78px; padding: 6px 10px; border-radius: 7px;
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      font-size: 11px; font-weight: 500; color: var(--fg-muted);
+    }
+    .prefs-tab:hover { background: var(--bg-hover); color: var(--fg-primary); }
+    .prefs-tab.active { background: var(--bg-selected); color: var(--fg-primary); font-weight: 600; }
+
+    /* Standalone Welcome Window (Replaces main shell completely on first run) */
+    .welcome-window {
+      width: 440px; max-height: 92%; background: var(--bg-win); border-radius: var(--r-window);
+      box-shadow: var(--shadow-float); display: flex; flex-direction: column; overflow: hidden; align-self: center;
+    }
+
+    /* ==========================================================================
+       MODAL DIALOGS & SHEETS (ShowDialog() / .sheet — Floats over live parent!)
+       ========================================================================== */
+    .dialog-scrim {
+      position: fixed; inset: 0; background: var(--scrim-bg);
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+      z-index: var(--z-modal); animation: fadeIn var(--dur-fast) var(--ease-out);
+    }
+    .dialog-scrim.alert { z-index: var(--z-alert); }
+    .dialog-scrim.cmdk { align-items: flex-start; padding-top: 88px; z-index: var(--z-cmdk); }
+    .dialog-win {
+      width: 100%; max-width: 500px; max-height: 88vh; background: var(--bg-win);
+      border-radius: var(--r-sheet); box-shadow: var(--shadow-float);
+      display: flex; flex-direction: column; overflow: hidden;
+      animation: winPop var(--dur-base) var(--ease-out);
+    }
+    .dialog-lg { max-width: 680px; }
+    .dialog-sm { max-width: 420px; }
+    .dialog-alert { max-width: 390px; }
+    .dialog-danger { box-shadow: var(--shadow-float), 0 0 0 1px var(--bad-border); }
+    .dialog-body { padding: 15px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    .dialog-foot { padding: 10px 16px; border-top: 1px solid var(--border-subtle); background: var(--bg-win-bar); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
+
+    /* WinForms / macOS Tabbed Properties Dialog */
+    .prop-tabs { display: flex; gap: 2px; padding: 0 16px; background: var(--bg-win-bar); border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
+    .prop-tab { padding: 7px 12px; font-size: 12px; font-weight: 550; color: var(--fg-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+    .prop-tab:hover { color: var(--fg-primary); }
+    .prop-tab.active { color: var(--fg-primary); border-bottom-color: var(--accent); }
+
+    /* Command Palette */
+    .cmdk-box { width: 100%; max-width: 500px; background: var(--bg-win); border-radius: var(--r-window); box-shadow: var(--shadow-float); overflow: hidden; }
+    .cmdk-input { height: 44px; padding: 0 15px; border: none; border-bottom: 1px solid var(--border-subtle); background: transparent; width: 100%; font-size: 13.5px; color: var(--fg-primary); }
+    .cmdk-input:focus { outline: none; }
+    .cmdk-list { max-height: 300px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px; }
+    .cmdk-item { height: 32px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--fg-secondary); width: 100%; text-align: left; }
+    .cmdk-item:hover, .cmdk-item.active { background: var(--bg-selected); color: var(--fg-primary); }
+
+    .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: var(--r-pill); background: var(--bg-surface-raised); border: 1px solid var(--border-strong); box-shadow: var(--shadow-popover); font-size: 11.5px; font-weight: 550; color: var(--fg-primary); z-index: var(--z-toast); display: flex; align-items: center; gap: 6px; }
+
+    .tree-box { font-family: var(--font-mono); font-size: 11px; line-height: 1.5; background: var(--bg-surface-inset); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 9px 11px; color: var(--fg-secondary); }
+    .layout-pick { padding: 10px; border-radius: 8px; border: 1px solid var(--border-default); background: var(--bg-surface-inset); text-align: left; display: flex; flex-direction: column; gap: 7px; width: 100%; }
+    .layout-pick.selected { border-color: var(--accent); background: var(--accent-soft); }
+    .provider-chip { height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-default); background: var(--bg-surface-inset); font-size: 11.5px; font-weight: 500; color: var(--fg-secondary); display: inline-flex; align-items: center; }
+    .provider-chip.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--fg-primary); font-weight: 600; }
+
+    .checkbox { width: 15px; height: 15px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--bg-surface-inset); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--accent-fg); }
+    .checkbox.checked { background: var(--accent); border-color: var(--accent); }
+    .lang-bar { height: 6px; border-radius: 999px; overflow: hidden; display: flex; gap: 1px; background: var(--bg-surface-inset); }
+    .spotlight { border: 1px solid var(--border-default); border-radius: var(--r-card); background: var(--bg-surface); padding: 13px 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .preview-shot { border-radius: 8px; border: 1px solid var(--border-default); overflow: hidden; aspect-ratio: 16 / 10; background: var(--bg-surface-inset); display: block; width: 100%; padding: 0; }
+    .preview-shot svg { width: 100%; height: 100%; display: block; }
+    .skel { background: var(--bg-surface-raised); border-radius: 5px; animation: pulse 1.4s ease-in-out infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.85; } }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes winPop { from { opacity: 0; transform: scale(0.975) translateY(5px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  </style>
+</head>
+<body>
+
+  <header class="studio-bar" aria-label="Prototype switcher">
+    <div class="studio-brand">Release Desk</div>
+    <nav class="studio-nav" id="studio-nav"></nav>
+    <div class="studio-actions">
+      <div class="swatch-group" title="Accent">
+        <button class="swatch-dot" data-accent="mono" style="background:#a1a1aa;" aria-label="Mono"></button>
+        <button class="swatch-dot" data-accent="copper" style="background:#d97745;" aria-label="Copper"></button>
+        <button class="swatch-dot" data-accent="emerald" style="background:#22c55e;" aria-label="Emerald"></button>
+      </div>
+      <button class="studio-btn" id="btn-compare">Compare Old</button>
+      <button class="studio-btn" id="btn-theme">Paper Light</button>
+    </div>
+  </header>
+
+  <main class="desktop-stage" id="desktop-stage">
+    <aside class="compare-panel" id="compare-panel" style="display:none;"></aside>
+    <div id="stage-main" style="flex:1;min-width:0;display:flex;justify-content:center;align-items:stretch;min-height:0;"></div>
+  </main>
+
+  <div id="floating-layer"></div>
+
+  <script>
+    // Authentic multi-layer app icons & org avatars
+    const ART = {
+      artcraft: `<svg viewBox="0 0 64 64"><defs><linearGradient id="g-ac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e293b"/><stop offset="1" stop-color="#0b1120"/></linearGradient></defs><rect width="64" height="64" fill="url(#g-ac)"/><path d="M32 12L49 50H40L32 31L24 50H15L32 12Z" fill="#60a5fa"/><path d="M32 12L49 50H40L32 31V12Z" fill="#3b82f6"/><rect x="24" y="38" width="16" height="5" rx="2.5" fill="#e0f2fe"/></svg>`,
+      figcraft: `<svg viewBox="0 0 64 64"><rect width="64" height="64" fill="#18221e"/><rect x="14" y="14" width="16" height="16" rx="4" fill="#f97316"/><rect x="34" y="14" width="16" height="16" rx="8" fill="#fb7185"/><rect x="14" y="34" width="16" height="16" rx="4" fill="#a78bfa"/><circle cx="42" cy="42" r="8" fill="#34d399"/><rect x="11" y="11" width="42" height="42" rx="9" fill="none" stroke="#86efac" stroke-opacity=".28" stroke-dasharray="3 3"/></svg>`,
+      wordcraft: `<svg viewBox="0 0 64 64"><defs><linearGradient id="g-wc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#312e81"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient></defs><rect width="64" height="64" fill="url(#g-wc)"/><rect x="14" y="10" width="36" height="44" rx="5" fill="#f8fafc"/><path d="M21 22h22M21 29h22M21 36h14" stroke="#4f46e5" stroke-width="3.2" stroke-linecap="round"/><rect x="21" y="42" width="22" height="5" rx="2" fill="#c7d2fe"/></svg>`,
+      lightcraft: `<svg viewBox="0 0 64 64"><defs><linearGradient id="g-lc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b45309"/><stop offset="1" stop-color="#451a03"/></linearGradient></defs><rect width="64" height="64" fill="url(#g-lc)"/><circle cx="32" cy="32" r="19" fill="#fde68a" fill-opacity=".18"/><path d="M20 21l7 8h10l7-8-2 17c-1 7-6 11-10 11s-9-4-10-11l-2-17z" fill="#fbbf24"/><circle cx="26" cy="33" r="2.2" fill="#451a03"/><circle cx="38" cy="33" r="2.2" fill="#451a03"/><path d="M32 37l-3 3h6l-3-3z" fill="#78350f"/></svg>`,
+      cadcraft: `<svg viewBox="0 0 64 64"><defs><linearGradient id="g-cc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#0369a1"/></linearGradient></defs><rect width="64" height="64" fill="url(#g-cc)"/><path d="M16 47L16 17L47 47H16Z" fill="none" stroke="#0c4a6e" stroke-width="5" stroke-linejoin="round"/><path d="M16 47L16 17L47 47H16Z" fill="none" stroke="#e0f2fe" stroke-width="2.5" stroke-linejoin="round"/><circle cx="25" cy="38" r="3" fill="#e0f2fe"/></svg>`,
+      craftany: `<svg viewBox="0 0 64 64"><rect width="64" height="64" fill="#18181b"/><polygon points="32,12 50,22 50,42 32,52 14,42 14,22" fill="#27272a" stroke="#e4e4e7" stroke-width="2.2"/><polyline points="14,22 32,32 50,22" fill="none" stroke="#a1a1aa" stroke-width="2"/><line x1="32" y1="32" x2="32" y2="52" stroke="#e4e4e7" stroke-width="2.2"/><circle cx="32" cy="22" r="4" fill="#f59e0b"/></svg>`,
+      soundcraft: `<svg viewBox="0 0 64 64"><rect width="64" height="64" fill="#1f1635"/><rect x="14" y="26" width="5" height="12" rx="2.5" fill="#c4b5fd"/><rect x="23" y="18" width="5" height="28" rx="2.5" fill="#a78bfa"/><rect x="32" y="12" width="5" height="40" rx="2.5" fill="#f5f3ff"/><rect x="41" y="21" width="5" height="22" rx="2.5" fill="#a78bfa"/><rect x="50" y="27" width="4" height="10" rx="2" fill="#7c3aed"/></svg>`,
+      ccswitch: `<svg viewBox="0 0 64 64"><rect width="64" height="64" fill="#1f1916"/><g stroke-linecap="round" stroke-width="5"><line x1="32" y1="13" x2="32" y2="23" stroke="#fb923c"/><line x1="32" y1="41" x2="32" y2="51" stroke="#f59e0b"/><line x1="13" y1="32" x2="23" y2="32" stroke="#fbbf24"/><line x1="41" y1="32" x2="51" y2="32" stroke="#ea580c"/><line x1="18.5" y1="18.5" x2="25.5" y2="25.5" stroke="#fdba74"/><line x1="38.5" y1="38.5" x2="45.5" y2="45.5" stroke="#f97316"/><line x1="45.5" y1="18.5" x2="38.5" y2="25.5" stroke="#fb923c"/><line x1="25.5" y1="38.5" x2="18.5" y2="45.5" stroke="#f59e0b"/></g><circle cx="32" cy="32" r="5" fill="#fff7ed"/></svg>`,
+      orgStorytold: `<svg viewBox="0 0 64 64"><rect width="64" height="64" fill="#2563eb"/><circle cx="32" cy="32" r="24" fill="none" stroke="#fff" stroke-width="2" stroke-opacity=".3"/><path d="M32 14L46 47H39L32 30L25 47H18L32 14Z" fill="#fff"/><circle cx="32" cy="40" r="3" fill="#93c5fd"/></svg>`,
+      orgTangency: `<svg viewBox="0 0 64 64"><defs><linearGradient id="g-tg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#0f172a"/></linearGradient></defs><rect width="64" height="64" fill="url(#g-tg)"/><polygon points="32,14 48,24 32,34 16,24" fill="#7dd3fc"/><polygon points="16,24 32,34 32,50 16,40" fill="#0284c7"/><polygon points="48,24 32,34 32,50 48,40" fill="#0369a1"/></svg>`,
+      shot1: `<svg viewBox="0 0 320 200"><rect width="320" height="200" fill="#18181b"/><rect x="14" y="14" width="52" height="172" rx="6" fill="#222226"/><rect x="76" y="14" width="166" height="172" rx="6" fill="#111113" stroke="#2f2f35"/><circle cx="159" cy="100" r="46" fill="#d97706" fill-opacity=".22"/><circle cx="159" cy="100" r="26" fill="#f59e0b" fill-opacity=".45"/><rect x="252" y="14" width="54" height="172" rx="6" fill="#222226"/><rect x="260" y="26" width="38" height="44" rx="4" fill="#2f2f35"/><path d="M264 60 L274 44 L283 52 L294 34" fill="none" stroke="#f59e0b" stroke-width="2"/></svg>`,
+      shot2: `<svg viewBox="0 0 320 200"><rect width="320" height="200" fill="#18181b"/><rect x="18" y="18" width="284" height="164" rx="8" fill="#111113" stroke="#2f2f35"/><path d="M40 156 C 95 150, 120 70, 175 68 S 245 48, 280 38" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linecap="round"/><path d="M40 156 C 100 130, 150 112, 200 94 S 250 74, 280 62" fill="none" stroke="#a1a1aa" stroke-width="2" stroke-dasharray="4 4"/></svg>`,
+      shot3: `<svg viewBox="0 0 320 200"><rect width="320" height="200" fill="#18181b"/><rect x="24" y="24" width="272" height="32" rx="6" fill="#222226"/><rect x="24" y="68" width="272" height="32" rx="6" fill="#222226"/><rect x="24" y="112" width="272" height="32" rx="6" fill="#222226"/><rect x="38" y="36" width="110" height="8" rx="4" fill="#52525b"/><rect x="200" y="36" width="80" height="8" rx="4" fill="#4ade80"/><rect x="38" y="80" width="90" height="8" rx="4" fill="#52525b"/><rect x="200" y="80" width="54" height="8" rx="4" fill="#f59e0b"/></svg>`
+    };
+    const icon = (k, c = 'ai-32') => `<span class="app-icon ${c}">${ART[k] || ART.artcraft}</span>`;
+    const avatar = (k, c = 'oa-34') => `<span class="org-avatar ${c}">${ART[k] || ART.orgStorytold}</span>`;
+
+    const I = {
+      logo: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
+      grid: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+      bag: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>`,
+      sliders: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
+      gear: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      palette: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>`,
+      shield16: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+      shield: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+      branch: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+      search: `<svg class="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+      plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+      refresh: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
+      dl: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+      trash: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
+      left: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+      right: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+      down: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+      more: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>`,
+      ext: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+      check: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+      x: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+      warnLg: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="1.9" stroke-linecap="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+      gh: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.53-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>`,
+      copy: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`
+    };
+
+    const COMPARE_MAP = {
+      hub: { img: 'screenshots/ss-01.png', label: 'ss-01.png' },
+      overview: { img: 'screenshots/ss-02.png', label: 'ss-02.png' },
+      sources: { img: 'screenshots/ss-03.png', label: 'ss-03.png' },
+      repos: { img: 'screenshots/ss-04.png', label: 'ss-04.png' },
+      releases: { img: 'screenshots/ss-07.png', label: 'ss-07.png' },
+      store: { img: 'screenshots/ss-10.png', label: 'ss-10.png' }
+    };
+
+    const PROJECTS = [
+      { id: 'artcraft', name: 'ArtCraft', art: 'orgStorytold', provider: 'GitHub', account: 'devenvoy', path: '/Volumes/Devansh2/codes/ArtCraft', layout: 'Flat', sources: 2, tracked: 29, updates: 26, lock: 1, clean: 2, checked: '8m ago' },
+      { id: 'cool-repos', name: 'Github cool repos', art: 'ccswitch', provider: 'GitHub', account: 'devenvoy', path: '/Volumes/Devansh2/codes/Github cool repos', layout: 'Grouped', sources: 8, tracked: 24, updates: 4, lock: 0, clean: 20, checked: '1h ago' },
+      { id: 'nomercy', name: 'NoMercy-Entertainment', art: 'soundcraft', provider: 'GitHub', account: 'devenvoy', path: '/Volumes/Devansh2/codes/NoMercy-Entertainment', layout: 'Flat', sources: 3, tracked: 12, updates: 1, lock: 0, clean: 11, checked: '3h ago' }
+    ];
+    const SOURCES = [
+      { id: 'storytold', name: 'ArtCraft', art: 'orgStorytold', handle: '@storytold', bio: 'Open Source Tools and Models for Makers, Builders, and Creatives.', accessible: 82, selected: 25 },
+      { id: 'tangency', name: 'Tangency Labs', art: 'orgTangency', handle: '@tangency-labs', bio: 'Experimental desktop engines, spatial graphics, and local-first tools.', accessible: 18, selected: 4 }
+    ];
+    const REPOS = [
+      { id: 'figcraft', name: 'figcraft', art: 'figcraft', owner: 'storytold', branch: 'main', ver: 'v0.20.0', status: 'behind', badge: '↓4', lang: 'Rust', vis: 'Public', checked: '8m ago', desc: 'Interface design and prototyping in pure Rust.', path: '/Volumes/Devansh2/codes/ArtCraft/figcraft', commits: [['08e0cc3f','feat: Merge main into XD prototype links branch','BFlat','14h ago'],['96b39712','test: Pin code connect snippet in panel','BFlat','14h ago'],['cfd98235','Merge PR #3225 from agent/focus-ring','BFlat','14h ago'],['a17f2104','perf: Skip layout pass on canvas zoom','storytold','1d ago']], langs: [['Rust',84.2,'#d97745'],['WGSL',9.6,'#a1a1aa'],['Shell',3.8,'#4ade80'],['Other',2.4,'#65656f']] },
+      { id: 'craft-anything', name: 'craft-anything', art: 'craftany', owner: 'storytold', branch: 'main', ver: 'v0.7.0', status: 'behind', badge: '↓2', lang: 'Rust', vis: 'Public', checked: '8m ago', desc: 'Understand how any software works and craft your own.', path: '/Volumes/Devansh2/codes/ArtCraft/craft-anything', commits: [['5f1b2209','feat: AST diff folding in inspector pane','devenvoy','9h ago'],['882a104c','fix: Respect .gitignore during deep scan','storytold','1d ago']], langs: [['Rust',91.0,'#d97745'],['TOML',5.5,'#f59e0b'],['Other',3.5,'#65656f']] },
+      { id: 'wordcraft', name: 'wordcraft', art: 'wordcraft', owner: 'storytold', branch: 'main', ver: 'v0.21.0', status: 'lock', badge: 'Lock', lang: 'Rust', vis: 'Public', checked: '8m ago', desc: 'Clean-room word processor with paged layout and PDF export.', path: '/Volumes/Devansh2/codes/ArtCraft/wordcraft', commits: [['2d910ab4','fix: Preserve kerning across soft hyphens','BFlat','6h ago']], langs: [['Rust',88.4,'#d97745'],['CSS',7.2,'#a1a1aa'],['Other',4.4,'#65656f']] },
+      { id: 'cadcraft', name: 'cadcraft', art: 'cadcraft', owner: 'storytold', branch: 'develop', ver: 'v0.4.0', status: 'dirty', badge: '3 mod', lang: 'Rust', vis: 'Public', checked: '8m ago', desc: 'Parametric CAD and drafting in pure Rust.', path: '/Volumes/Devansh2/codes/ArtCraft/cadcraft', commits: [['4a11ce02','feat: Tangent arc constraint solver','tangency','1d ago']], langs: [['Rust',95.3,'#d97745'],['Other',4.7,'#65656f']] },
+      { id: 'lightcraft', name: 'lightcraft', art: 'lightcraft', owner: 'storytold', branch: 'main', ver: 'v0.14.2', status: 'clean', badge: 'Clean', lang: 'Rust', vis: 'Public', checked: '8m ago', desc: 'Non-destructive RAW photo editor in pure Rust.', path: '/Volumes/Devansh2/codes/ArtCraft/lightcraft', commits: [['7c4e91f2','feat: GPU histogram LUT cache for DNG','storytold','2d ago']], langs: [['Rust',79.1,'#d97745'],['WGSL',18.0,'#a1a1aa'],['Other',2.9,'#65656f']] },
+      { id: 'soundcraft', name: 'soundcraft', art: 'soundcraft', owner: 'tangency-labs', branch: 'main', ver: 'v0.2.1', status: 'uncloned', badge: 'Remote', lang: 'C++', vis: 'Private', checked: 'Never', desc: 'Low-latency audio graph and DSP node editor.', path: '/Volumes/Devansh2/codes/ArtCraft/soundcraft', commits: [], langs: [['C++',74.0,'#a1a1aa'],['Rust',26.0,'#d97745']] }
+    ];
+    const RELEASES = [
+      { id: 'wordcraft', name: 'wordcraft', art: 'wordcraft', owner: 'storytold', status: 'update', local: 'v0.21.0 · 352 MB', latest: 'v0.22.0 · 177 MB', released: 'Dec 23', file: 'wordcraft-0.22.0-macos-aarch64.dmg', prev: ['v0.21.0 · Dec 9 · 352 MB · wordcraft-0.21.0-macos-universal.dmg'] },
+      { id: 'figcraft', name: 'figcraft', art: 'figcraft', owner: 'storytold', status: 'latest', local: 'v0.21.0 · 289 MB', latest: 'v0.21.0 · 289 MB', released: 'Dec 16', file: 'figcraft-0.21.0-macos-universal.dmg', prev: ['v0.20.0 · Dec 6 · 253 MB · figcraft-0.20.0-macos-universal.dmg'] },
+      { id: 'craft-anything', name: 'craft-anything', art: 'craftany', owner: 'storytold', status: 'latest', local: 'v0.7.0 · 142 MB', latest: 'v0.7.0 · 142 MB', released: 'Dec 8', file: 'craft-anything-0.7.0-macos-universal.dmg', prev: ['v0.6.1 · Nov 12 · 135 MB · craft-anything-0.6.1-macos-universal.dmg'] },
+      { id: 'lightcraft', name: 'lightcraft', art: 'lightcraft', owner: 'storytold', status: 'update', local: 'v0.14.2 · 214 MB', latest: 'v0.15.0 · 198 MB', released: 'Dec 21', file: 'lightcraft-0.15.0-macos-aarch64.dmg', prev: ['v0.14.0 · Dec 1 · 210 MB · lightcraft-0.14.0-macos-universal.dmg'] }
+    ];
+    const STORE_APPS = [
+      { id: 'lightcraft', name: 'Lightcraft', art: 'lightcraft', cat: 'Photography', proj: 'ArtCraft', ver: 'v0.14.2', next: 'v0.15.0', state: 'update', size: '198 MB', desc: 'Non-destructive RAW photo editor in pure Rust with GPU histogram caching.', releases: ['v0.15.0','v0.14.2','v0.14.0'], notes: ['Apple ProRAW decode pipeline with 2.4× faster previews.','Split-tone curve inspector with exact numeric readouts.','Fixed Display P3 TIFF wide-gamut export shift.'], previews: [['shot1','RAW Workspace'],['shot2','Curve Inspector'],['shot3','Export Queue']] },
+      { id: 'artcraft', name: 'Artcraft', art: 'artcraft', cat: 'Design', proj: 'ArtCraft', ver: 'v1.4.0', state: 'available', size: '240 MB', desc: 'An intentional crafting engine for artists, designers, and filmmakers.', releases: ['v1.4.0','v1.3.2'], notes: ['Canvas tiling rewrite for 120Hz ProMotion displays.'], previews: [['shot1','Node Studio'],['shot3','Timeline']] },
+      { id: 'cadcraft', name: 'Cadcraft', art: 'cadcraft', cat: 'Engineering', proj: 'ArtCraft', ver: 'v0.4.0', state: 'installed', size: '164 MB', desc: 'Parametric CAD and drafting in pure Rust.', releases: ['v0.4.0','v0.3.9'], notes: ['DXF layer export and orthogonal snap guides.'], previews: [['shot2','Assembly View'],['shot3','Constraints']] },
+      { id: 'cc-switch', name: 'CC Switch', art: 'ccswitch', cat: 'Developer', proj: 'Github cool repos', ver: 'v2.1.3', state: 'available', size: '48 MB', desc: 'Assistant switcher for Claude Code, Codex, and local harnesses.', releases: ['v2.1.3','v2.1.0'], notes: ['Instant profile switching via global hotkey.'], previews: [['shot3','Profile Switcher']] }
+    ];
+    const PROVIDERS = ['GitHub','GitLab','Bitbucket','Azure DevOps','Gitea','Forgejo','Codeberg','AWS CodeCommit','Custom Gitea'];
+
+    const state = {
+      theme: 'dark', accent: 'mono', showCompare: false,
+      welcomeMode: false,         // Standalone Welcome window (replaces main window!)
+      route: 'repos',             // Main document window route ONLY
+      activeProject: 'artcraft', expandedProject: 'artcraft',
+      hubLayout: 'grid', sourcesLayout: 'list',
+      repoFilter: 'all', repoSearch: '', selectedRepo: 'figcraft', repoTab: 'history',
+      editor: 'VS Code', editorOpen: false, moreOpen: false, autoFetch: false,
+      relFormat: 'DMG', relFmtOpen: false, relExpanded: { wordcraft: true }, relChecking: false,
+      storeFilter: 'all', storeSearch: '', storeCat: 'All', storeSort: 'name', storeDetailId: 'lightcraft', storeDetailVer: 'v0.15.0',
+
+      // Modeless Separate Utility Windows (sit alongside main window, draggable!)
+      prefsOpen: false, prefsTab: 'appearance', prefsPos: { x: null, y: 78 },
+      activityOpen: false, activityTab: 'git', activityPos: { x: null, y: null },
+
+      // Modal Dialogs / Sheets (ShowDialog() / .sheet floating over live parent!)
+      dialog: null, // wizard | proj-props | add-source | choose-repos | clone-review | import-repos | lightbox | alert-delete-repo | alert-trash-folder | alert-stale-lock | alert-delete-source | alert-delete-project
+      propTab: 'general',
+      wizardEditing: false, wizardStep: 1, wizardLayout: 'flat', wizardProv: 'GitHub', wizardAltAuth: false, wizardAuthMode: 'token', wizardConnected: false,
+      chooseFilter: 'all', chooseSearch: '', chooseChecked: { figcraft: true, 'craft-anything': true, wordcraft: true, cadcraft: true, soundcraft: false, 'pixel-forge': true },
+      lbIdx: 0, delText: '',
+      cmdkOpen: false, cmdkQuery: '',
+      appearance: 'dark', startup: 'hub', defLayout: 'flat', staleIdx: true,
+      toast: null, history: ['repos'], histIdx: 0
+    };
+
+    let tTimer = null;
+    const toast = (m) => { state.toast = m; render(); clearTimeout(tTimer); tTimer = setTimeout(() => { state.toast = null; render(); }, 2200); };
+    const proj = () => PROJECTS.find(p => p.id === state.activeProject) || PROJECTS[0];
+    const repo = () => REPOS.find(r => r.id === state.selectedRepo) || REPOS[0];
+    const storeApp = () => STORE_APPS.find(a => a.id === state.storeDetailId) || STORE_APPS[0];
+
+    function nav(route, opts = {}) {
+      state.welcomeMode = false;
+      state.route = route; state.editorOpen = false; state.moreOpen = false; state.relFmtOpen = false;
+      if (opts.project) { state.activeProject = opts.project; state.expandedProject = opts.project; }
+      if (state.history[state.histIdx] !== route) { state.history = state.history.slice(0, state.histIdx + 1); state.history.push(route); state.histIdx = state.history.length - 1; }
+      render();
+    }
+
+    // Studio switcher clearly distinguishes: Main Views | Separate Windows | Modal Dialogs
+    function renderStudio() {
+      document.documentElement.setAttribute('data-theme', state.theme);
+      document.documentElement.setAttribute('data-accent', state.accent);
+      const pill = (lbl, act, active) => `<button class="studio-pill ${active ? 'active' : ''}" data-sact="${act}">${lbl}</button>`;
+      document.getElementById('studio-nav').innerHTML =
+        `<span class="studio-grp">Main</span>` +
+        pill('Projects','r:hub', !state.welcomeMode && state.route==='hub') +
+        pill('Summary','r:overview', !state.welcomeMode && state.route==='overview') +
+        pill('Sources','r:sources', !state.welcomeMode && state.route==='sources') +
+        pill('Repos','r:repos', !state.welcomeMode && state.route==='repos') +
+        pill('Releases','r:releases', !state.welcomeMode && state.route==='releases') +
+        pill('Store','r:store', !state.welcomeMode && (state.route==='store'||state.route==='store-detail')) +
+        `<span class="studio-sep"></span><span class="studio-grp">Windows</span>` +
+        pill('Welcome','win:welcome', state.welcomeMode) +
+        pill('Settings ⌘,','win:prefs', state.prefsOpen) +
+        pill('Activity','win:activity', state.activityOpen) +
+        `<span class="studio-sep"></span><span class="studio-grp">Dialogs</span>` +
+        pill('New Project','dlg:wizard', state.dialog==='wizard') +
+        pill('Properties','dlg:proj-props', state.dialog==='proj-props') +
+        pill('Choose Repos','dlg:choose-repos', state.dialog==='choose-repos') +
+        pill('Import','dlg:import-repos', state.dialog==='import-repos') +
+        pill('Alert','dlg:alert-delete-repo', state.dialog==='alert-delete-repo') +
+        pill('⌘K','win:cmdk', state.cmdkOpen);
+      document.querySelectorAll('.swatch-dot').forEach(b => b.classList.toggle('active', b.dataset.accent === state.accent));
+      document.getElementById('btn-theme').textContent = state.theme === 'dark' ? 'Paper Light' : 'Carbon Dark';
+      document.getElementById('btn-compare').classList.toggle('active', state.showCompare);
+    }
+
+    function renderCompare() {
+      const cp = document.getElementById('compare-panel');
+      if (!state.showCompare) { cp.style.display = 'none'; return; }
+      cp.style.display = 'flex';
+      const d = COMPARE_MAP[state.route] || COMPARE_MAP.repos;
+      cp.innerHTML = `<div class="compare-head"><span>Old · ${d.label}</span><button class="btn btn-ghost btn-icon" id="x-cmp">${I.x}</button></div><div class="compare-body"><img src="${d.img}" alt="${d.label}" /></div>`;
+      cp.querySelector('#x-cmp').onclick = () => { state.showCompare = false; render(); };
+    }
+
+    // Standalone Welcome Window (First-run — NO main shell behind it!)
+    function renderWelcomeWindow() {
+      return `
+        <div class="welcome-window" role="dialog" aria-label="Welcome to Release Desk">
+          <div class="win-titlebar">
+            <div class="traffic-lights"><button class="tl tl-r" data-close-welcome aria-label="Close"></button><span class="tl tl-off"></span><span class="tl tl-off"></span></div>
+            <span class="win-title">Welcome to Release Desk</span>
+            <span class="win-kind">Window</span>
+          </div>
+          <div class="dialog-body" style="padding:22px;gap:16px;">
+            <div class="col" style="align-items:center;text-align:center;gap:8px;">
+              ${icon('artcraft','ai-56')}
+              <h1 style="font-size:19px;font-weight:650;letter-spacing:-0.02em;">Release Desk</h1>
+              <p class="pretty" style="font-size:12px;color:var(--fg-muted);max-width:300px;">Local-first desktop manager for Git repositories and macOS app releases.</p>
+            </div>
+            <div class="row" style="justify-content:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge badge-ok">Local-first</span><span class="badge">macOS Keychain</span><span class="badge">Offline JSON</span>
+            </div>
+            <div class="surface">
+              <div class="s-row"><div class="s-row-main"><div class="s-row-title">Library Folder</div><div class="s-row-sub mono truncate">~/Library/Application Support/Release Desk</div></div><button class="btn btn-secondary btn-sm" data-toast="Choose library folder">Change…</button></div>
+              <div class="s-row"><div class="s-row-main"><div class="s-row-title">Applications Folder</div><div class="s-row-sub mono truncate">~/Applications</div></div><button class="btn btn-secondary btn-sm" data-toast="Choose applications folder">Change…</button></div>
+            </div>
+          </div>
+          <div class="dialog-foot" style="justify-content:flex-end;">
+            <button class="btn btn-primary" data-close-welcome>Get Started</button>
+          </div>
+        </div>`;
+    }
+
+    function renderSidebar() {
+      const p = proj();
+      // Notice: Project Settings is NOT a redundant sidebar page — it's a native Properties dialog!
+      const secs = [['overview','Summary'],['sources','Sources',p.sources],['repos','Repositories',p.updates,true],['releases','Releases']];
+      return `
+        <aside class="sidebar">
+          <div class="sidebar-top">
+            <div class="traffic-lights"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span></div>
+            <div class="brand-chip"><span class="brand-mark">${I.logo}</span><span>Release Desk</span></div>
+          </div>
+          <div class="sidebar-scroll">
+            <div class="nav-group">
+              <button class="nav-item ${state.route==='hub'?'active':''}" data-nav="hub">${I.grid}<span class="nav-label">Projects</span><span class="nav-count">${PROJECTS.length}</span></button>
+              <button class="nav-item ${state.route==='store'||state.route==='store-detail'?'active':''}" data-nav="store">${I.bag}<span class="nav-label">App Store</span><span class="nav-count warn">1</span></button>
+            </div>
+            <div class="nav-group">
+              <div class="nav-group-label"><span>Projects</span><button class="btn-icon" style="color:var(--fg-muted);width:18px;height:18px;display:flex;align-items:center;justify-content:center;" data-dlg="wizard" title="New Project (⌘N)">${I.plus}</button></div>
+              ${PROJECTS.map(item => `
+                <div>
+                  <button class="nav-item" data-proj="${item.id}">
+                    <span class="mono-dot ${item.updates>0?'warn':''}"></span>
+                    <span class="nav-label">${item.name}</span>
+                    ${item.updates>0?`<span class="nav-count warn">${item.updates}</span>`:''}
+                  </button>
+                  ${state.expandedProject===item.id?`
+                    <div class="proj-children">
+                      ${secs.map(([rt,lbl,cnt,warn])=>`<button class="proj-child ${state.activeProject===item.id&&state.route===rt?'active':''}" data-psec="${item.id}:${rt}"><span>${lbl}</span>${cnt?`<span class="tabular" style="font-size:10.5px;color:${warn?'var(--warn)':'var(--fg-muted)'};">${cnt}</span>`:''}</button>`).join('')}
+                      <button class="proj-child" data-dlg="proj-props"><span>Properties…</span></button>
+                    </div>`:''}
+                </div>`).join('')}
+            </div>
+          </div>
+          <div class="sidebar-footer">
+            <button class="activity-bar ${state.activityOpen?'active':''}" id="open-activity"><span class="live-dot"></span><span style="flex:1;text-align:left;">Activity · 2 running</span></button>
+            <button class="nav-item" id="open-prefs">${I.sliders}<span class="nav-label">Settings…</span><span class="kbd">⌘,</span></button>
+            <div class="foot-meta"><span class="row" style="gap:4px;">${I.shield} Keychain</span><span>Local-first</span></div>
+          </div>
+        </aside>`;
+    }
+
+    function renderToolbar() {
+      const p = proj();
+      let crumbs = `<span class="crumb-cur">Projects</span>`, actions = '';
+      if (state.route === 'hub') actions = `<button class="btn btn-secondary btn-sm" data-dlg="import-repos">Import…</button><button class="btn btn-primary btn-sm" data-dlg="wizard">${I.plus}<span>New Project…</span></button>`;
+      else if (state.route === 'overview') { crumbs = `<button class="crumb-btn" data-nav="hub">Projects</button><span>/</span><span>${p.name}</span><span>/</span><span class="crumb-cur">Summary</span>`; actions = `<button class="btn btn-secondary btn-sm" data-dlg="proj-props">Properties…</button><button class="btn btn-primary btn-sm" id="tb-pull-act">${I.dl}<span>Pull ${p.updates} updates</span></button>`; }
+      else if (state.route === 'sources') { crumbs = `<button class="crumb-btn" data-nav="hub">Projects</button><span>/</span><span>${p.name}</span><span>/</span><span class="crumb-cur">Sources</span>`; actions = `<button class="btn btn-primary btn-sm" data-dlg="add-source">${I.plus}<span>Add Source…</span></button>`; }
+      else if (state.route === 'repos') {
+        crumbs = `<button class="crumb-btn" data-nav="hub">Projects</button><span>/</span><span>${p.name}</span><span>/</span><span class="crumb-cur">Repositories</span>`;
+        actions = `<button class="btn btn-secondary btn-sm" id="tb-af">Auto-fetch: ${state.autoFetch?'On':'Off'}</button><button class="btn btn-secondary btn-sm" data-toast="Checking 29 repositories…">${I.refresh}<span>Check</span></button><button class="btn btn-secondary btn-sm" id="tb-pull-act">${I.dl}<span>Pull (${p.updates})</span></button>`;
+      } else if (state.route === 'releases') {
+        crumbs = `<button class="crumb-btn" data-nav="hub">Projects</button><span>/</span><span>${p.name}</span><span>/</span><span class="crumb-cur">Releases</span>`;
+        actions = `<div class="popover-anchor"><button class="btn btn-secondary btn-sm" id="tb-fmt">${state.relFormat} ${I.down}</button>${state.relFmtOpen?`<div class="popover-menu">${['DMG','PKG','ZIP','EXE','MSI','AppImage','DEB','RPM'].map(f=>`<button class="menu-item ${state.relFormat===f?'active':''}" data-fmt="${f}">${f} ${state.relFormat===f?I.check:''}</button>`).join('')}</div>`:''}</div><button class="btn btn-secondary btn-sm" id="tb-rel-check">${I.refresh}<span>${state.relChecking?'Checking…':'Check'}</span></button><button class="btn btn-primary btn-sm" id="tb-dl-act">${I.dl}<span>Download (2)</span></button>`;
+      } else if (state.route === 'store') { crumbs = `<span class="crumb-cur">App Store</span>`; actions = `<button class="btn btn-secondary btn-sm" data-toast="Refreshed catalog">${I.refresh}<span>Refresh</span></button>`; }
+      else if (state.route === 'store-detail') crumbs = `<button class="crumb-btn" data-nav="store">App Store</button><span>/</span><span class="crumb-cur">${storeApp().name}</span>`;
+      return `<header class="toolbar"><div class="toolbar-left"><div class="row" style="gap:1px;"><button class="btn btn-ghost btn-icon" id="h-back" ${state.histIdx>0?'':'disabled'}>${I.left}</button><button class="btn btn-ghost btn-icon" id="h-fwd" ${state.histIdx<state.history.length-1?'':'disabled'}>${I.right}</button></div><nav class="breadcrumbs">${crumbs}</nav></div><div class="toolbar-right">${actions}<button class="cmdk-btn" id="open-cmdk"><span>Jump</span><span class="kbd">⌘K</span></button></div></header>`;
+    }
+
+    // Main Document Views ONLY
+    function viewHub() {
+      const totalRepos = PROJECTS.reduce((a,b)=>a+b.tracked,0), totalUpd = PROJECTS.reduce((a,b)=>a+b.updates,0);
+      return `<div class="scroll-pane"><div class="wrap-hub">
+        <div class="row-between"><div><h1 style="font-size:18px;font-weight:650;letter-spacing:-0.02em;">Projects</h1><p class="tabular" style="font-size:12px;color:var(--fg-muted);">${PROJECTS.length} projects · ${totalRepos} tracked repos · ${totalUpd} updates behind</p></div><div class="segmented"><button class="seg ${state.hubLayout==='grid'?'active':''}" data-hl="grid">Grid</button><button class="seg ${state.hubLayout==='list'?'active':''}" data-hl="list">List</button></div></div>
+        ${state.hubLayout==='grid'?`<div class="hub-grid">${PROJECTS.map(p=>`<article class="card card-click col" style="gap:11px;" data-open-proj="${p.id}"><div class="row-between"><div class="row min0">${icon(p.art,'ai-32')}<div class="min0"><div class="truncate" style="font-size:13px;font-weight:650;">${p.name}</div><div style="font-size:11px;color:var(--fg-muted);">${p.provider} · @${p.account}</div></div></div><span class="chip">${p.layout}</span></div><div class="mono truncate" style="font-size:11px;color:var(--fg-muted);">${p.path}</div><div class="col" style="gap:5px;"><div class="health-bar"><div style="flex:${p.clean};background:var(--ok);"></div><div style="flex:${p.updates};background:var(--warn);"></div><div style="flex:${p.lock};background:var(--bad);"></div></div><div class="row-between tabular" style="font-size:11px;color:var(--fg-muted);"><span>${p.updates} behind${p.lock?` · ${p.lock} lock`:''} · ${p.clean} clean</span><span>${p.checked}</span></div></div></article>`).join('')}<button class="card card-dashed" data-dlg="wizard">${I.plus}<span style="font-size:12px;font-weight:550;">New Project…</span></button></div>`
+        :`<div class="surface" style="max-width:860px;">${PROJECTS.map(p=>`<div class="s-row card-click" data-open-proj="${p.id}"><div class="row min0" style="flex:1.4;">${icon(p.art,'ai-32')}<div class="min0"><div class="s-row-title truncate">${p.name}</div><div class="s-row-sub mono truncate">${p.path}</div></div></div><span class="tabular" style="font-size:11.5px;color:var(--fg-secondary);width:140px;">${p.tracked} repos · ${p.layout}</span><span class="badge ${p.lock?'badge-bad':p.updates?'badge-warn':'badge-ok'}" style="width:108px;justify-content:center;">${p.updates} behind${p.lock?` · ${p.lock} lock`:''}</span><span class="tabular" style="width:60px;text-align:right;font-size:11.5px;color:var(--fg-muted);">${p.checked}</span></div>`).join('')}</div>`}
+      </div></div>`;
+    }
+
+    function viewOverview() {
+      const p = proj();
+      return `<div class="scroll-pane"><div class="wrap-summary">
+        <div class="notice notice-warn"><div class="row min0" style="gap:9px;"><span class="status-dot dot-warn"></span><span class="notice-title tabular truncate">${p.updates} repos behind · 1 stale Git lock · 1 uncommitted tree · 1 installer update ready</span></div><button class="btn btn-secondary btn-sm" data-nav="repos">Open repositories</button></div>
+        <div class="summary-grid">
+          <div class="surface">
+            <div class="s-head"><span>Needs Attention</span><span class="tabular">3</span></div>
+            <div class="s-row"><div class="row min0" style="gap:9px;">${icon('wordcraft','ai-26')}<div class="min0"><div class="s-row-title truncate">wordcraft · Stale Git lock</div><div class="s-row-sub mono truncate">.git/index.lock blocking pull</div></div></div><button class="btn btn-danger-outline btn-sm" data-dlg="alert-stale-lock">Inspect…</button></div>
+            <div class="s-row"><div class="row min0" style="gap:9px;">${icon('figcraft','ai-26')}<div class="min0"><div class="s-row-title truncate">figcraft · 4 commits behind</div><div class="s-row-sub">Fast-forward ready on main</div></div></div><button class="btn btn-secondary btn-sm" data-open-repo="figcraft">Open</button></div>
+            <div class="s-row"><div class="row min0" style="gap:9px;">${icon('cadcraft','ai-26')}<div class="min0"><div class="s-row-title truncate">cadcraft · 3 modified files</div><div class="s-row-sub">Commit or stash on develop</div></div></div><button class="btn btn-secondary btn-sm" data-open-repo="cadcraft">Open</button></div>
+          </div>
+          <div class="surface">
+            <div class="s-head"><span>Project Snapshot</span><span>${p.layout}</span></div>
+            <div class="s-row"><div class="s-row-main"><div class="s-row-title">wordcraft v0.22.0 DMG ready</div><div class="s-row-sub tabular">177 MB · local v0.21.0</div></div><button class="btn btn-secondary btn-sm" data-nav="releases">Releases</button></div>
+            <div class="s-row"><div class="s-row-main"><div class="s-row-title">Connected sources</div><div class="s-row-sub tabular">${p.sources} profiles · 29 / 100 tracked</div></div><button class="btn btn-secondary btn-sm" data-nav="sources">Manage</button></div>
+            <div class="s-row"><div class="s-row-main"><div class="s-row-title">Offline backup</div><div class="s-row-sub mono truncate">.release-desk/data.json</div></div><span class="badge badge-ok">Synced</span></div>
+            <div class="s-row"><div class="s-row-main"><div class="s-row-title">Import local repos</div><div class="s-row-sub">Scan folder for untracked checkouts</div></div><button class="btn btn-secondary btn-sm" data-dlg="import-repos">Scan…</button></div>
+          </div>
+        </div>
+      </div></div>`;
+    }
+
+    function viewSources() {
+      return `<div class="scroll-pane"><div class="wrap-sources">
+        <div class="row-between"><div><h1 style="font-size:18px;font-weight:650;letter-spacing:-0.02em;">Sources</h1><p style="font-size:12px;color:var(--fg-muted);">Connected GitHub profiles for ${proj().name}.</p></div><div class="segmented"><button class="seg ${state.sourcesLayout==='list'?'active':''}" data-sl="list">List</button><button class="seg ${state.sourcesLayout==='grid'?'active':''}" data-sl="grid">Grid</button></div></div>
+        ${state.sourcesLayout==='list'?`<div class="surface">${SOURCES.map(s=>{const pct=Math.round((s.selected/s.accessible)*100);return `<div class="s-row" style="gap:16px;"><div class="row min0" style="flex:1;gap:11px;">${avatar(s.art,'oa-34')}<div class="min0"><div class="row" style="gap:6px;"><strong style="font-size:13px;">${s.name}</strong><span style="font-size:11.5px;color:var(--fg-muted);">${s.handle}</span></div><div class="truncate" style="font-size:11.5px;color:var(--fg-muted);">${s.bio}</div></div></div><div class="col" style="width:136px;flex-shrink:0;gap:4px;"><div class="row-between tabular" style="font-size:11px;color:var(--fg-muted);"><span><strong style="color:var(--fg-primary);">${s.selected}</strong>/${s.accessible}</span><span>${pct}%</span></div><div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div></div><div class="row"><button class="btn btn-secondary btn-sm" data-dlg="choose-repos">Choose Repos…</button><button class="btn btn-ghost btn-icon" data-toast="Refreshing ${s.handle}…">${I.refresh}</button><button class="btn btn-ghost btn-icon" style="color:var(--bad);" data-dlg="alert-delete-source">${I.trash}</button></div></div>`;}).join('')}</div>`
+        :`<div class="source-grid">${SOURCES.map(s=>{const pct=Math.round((s.selected/s.accessible)*100);return `<div class="card col" style="gap:12px;"><div class="row-between"><div class="row min0">${avatar(s.art,'oa-40')}<div class="min0"><strong style="font-size:13px;">${s.name}</strong><div style="font-size:11px;color:var(--fg-muted);">${s.handle}</div></div></div><span class="chip">${I.gh} GitHub</span></div><p style="font-size:12px;color:var(--fg-secondary);">${s.bio}</p><div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div><div class="row-between"><span class="tabular" style="font-size:11.5px;color:var(--fg-muted);">${s.selected} of ${s.accessible}</span><button class="btn btn-secondary btn-sm" data-dlg="choose-repos">Choose Repos…</button></div></div>`;}).join('')}</div>`}
+      </div></div>`;
+    }
+
+    function viewRepos() {
+      const q = state.repoSearch.trim().toLowerCase();
+      const filtered = REPOS.filter(r => { if (state.repoFilter==='behind'&&r.status!=='behind') return false; if (state.repoFilter==='issues'&&!['lock','dirty'].includes(r.status)) return false; if (state.repoFilter==='clean'&&r.status!=='clean') return false; return !q||r.name.toLowerCase().includes(q)||r.owner.toLowerCase().includes(q); });
+      const r = repo();
+      const smartCta = r.status==='behind' ? `<button class="btn btn-primary btn-sm" data-toast="Pulling ${r.name}…">${I.dl}<span>Pull (${r.badge})</span></button>` : r.status==='uncloned' ? `<button class="btn btn-primary btn-sm" data-toast="Cloning ${r.name}…">${I.dl}<span>Clone</span></button>` : r.status==='lock' ? `<button class="btn btn-danger-outline btn-sm" data-dlg="alert-stale-lock">Remove lock…</button>` : `<button class="btn btn-primary btn-sm" data-toast="Opening ${r.name} in ${state.editor}">Open in ${state.editor}</button>`;
+      const actionNotice = r.status==='lock' ? `<div class="notice notice-bad"><div class="min0"><div class="notice-title">Stale Git lock blocking operations</div><div class="notice-sub mono truncate">.git/index.lock exists — confirm no Git process is running.</div></div><button class="btn btn-secondary btn-sm" data-toast="Refreshing index…">Refresh index</button></div>` : r.status==='dirty' ? `<div class="notice notice-warn"><div class="min0"><div class="notice-title">3 uncommitted local changes</div><div class="notice-sub">Commit or stash changes on <span class="mono">${r.branch}</span>.</div></div><button class="btn btn-secondary btn-sm" data-toast="Opening in ${state.editor}">Inspect</button></div>` : '';
+      return `<div class="split-full">
+        <aside class="rail">
+          <div class="rail-head"><div class="input-wrap">${I.search}<input class="input" id="r-search" placeholder="Filter 29 repos…" value="${state.repoSearch}" /></div><div class="segmented" style="width:100%;display:flex;">${[['all','All'],['behind','Behind'],['issues','Issues'],['clean','Clean']].map(([k,l])=>`<button class="seg ${state.repoFilter===k?'active':''}" style="flex:1;justify-content:center;padding:0 4px;" data-rf="${k}">${l}</button>`).join('')}</div></div>
+          <div class="rail-list">${filtered.map(it=>{const col={behind:'var(--warn)',lock:'var(--bad)',dirty:'var(--warn)',clean:'var(--ok)',uncloned:'var(--fg-muted)'}[it.status];return `<button class="repo-item ${it.id===r.id?'selected':''}" data-srepo="${it.id}">${icon(it.art,'ai-26')}<div class="repo-item-body"><div class="row-between"><span class="truncate" style="font-size:12.5px;font-weight:600;color:var(--fg-primary);">${it.name}</span><span class="mono" style="font-size:10.5px;color:${col};">${it.badge}</span></div><div class="row" style="gap:4px;font-size:10.5px;color:var(--fg-muted);"><span>${it.owner}</span><span>·</span><span class="mono">${it.branch}</span><span>·</span><span class="mono">${it.ver}</span></div></div></button>`;}).join('')}</div>
+        </aside>
+        <section class="inspector">
+          <div class="inspector-head">
+            <div class="row min0" style="gap:11px;">${icon(r.art,'ai-38')}<div class="min0"><div class="row" style="gap:7px;"><h1 class="truncate" style="font-size:16px;font-weight:650;">${r.name}</h1><span class="mono" style="font-size:11px;color:var(--fg-muted);">${r.owner}/${r.name}</span></div><div class="row" style="gap:7px;margin-top:2px;font-size:11px;color:var(--fg-muted);"><span class="mono" style="display:inline-flex;align-items:center;gap:3px;">${I.branch}${r.branch}</span><span>·</span><span class="mono">${r.ver}</span><span>·</span><span>${r.lang}</span><span>·</span><span>${r.vis}</span></div></div></div>
+            <div class="row">${smartCta}<div class="popover-anchor"><button class="btn btn-secondary btn-sm" id="ed-btn">${state.editor} ${I.down}</button>${state.editorOpen?`<div class="popover-menu">${['VS Code','Cursor','Xcode','Android Studio','Zed','Terminal','Finder'].map(ed=>`<button class="menu-item ${state.editor===ed?'active':''}" data-ed="${ed}">${ed} ${state.editor===ed?I.check:''}</button>`).join('')}</div>`:''}</div><div class="popover-anchor"><button class="btn btn-ghost btn-icon" id="more-btn">${I.more}</button>${state.moreOpen?`<div class="popover-menu"><button class="menu-item" data-toast="Opening on GitHub">Open on GitHub ${I.ext}</button><button class="menu-item" data-toast="Copied path">Copy path ${I.copy}</button><button class="menu-item" data-toast="Refreshing index">Refresh index</button><button class="menu-item" style="color:var(--bad);" data-dlg="alert-delete-repo">Delete checkout…</button></div>`:''}</div></div>
+          </div>
+          <div class="inspector-tabs"><button class="i-tab ${state.repoTab==='history'?'active':''}" data-rtab="history">History</button><button class="i-tab ${state.repoTab==='details'?'active':''}" data-rtab="details">Details &amp; Languages</button><button class="i-tab ${state.repoTab==='danger'?'active':''}" data-rtab="danger">Manage</button></div>
+          <div class="inspector-body"><div class="inspector-inner">
+            ${actionNotice}
+            ${state.repoTab==='history'?`<div class="surface">${r.commits.length?`<table class="commit-table"><thead><tr><th style="width:82px;">Commit</th><th>Message</th><th style="width:92px;">Author</th><th style="width:74px;text-align:right;">Date</th></tr></thead><tbody>${r.commits.map(([sha,msg,auth,age])=>`<tr><td><button class="mono" style="color:var(--fg-muted);font-size:11px;" data-toast="Copied ${sha}">${sha}</button></td><td>${msg}</td><td style="color:var(--fg-muted);">${auth}</td><td class="tabular" style="text-align:right;color:var(--fg-muted);">${age}</td></tr>`).join('')}</tbody></table>`:`<div style="padding:18px;font-size:12px;color:var(--fg-muted);">Clone repository to inspect local Git history.</div>`}</div>`:''}
+            ${state.repoTab==='details'?`<div class="surface" style="max-width:660px;"><div class="s-row"><div class="s-row-main"><div class="s-row-title">Description</div><div class="s-row-sub pretty">${r.desc}</div></div></div><div class="s-row"><div class="s-row-main"><div class="s-row-title">Local Path</div><div class="s-row-sub mono truncate">${r.path}</div></div><button class="btn btn-secondary btn-sm" data-toast="Revealing in Finder">Reveal</button></div><div class="s-row" style="display:block;"><div class="s-row-title" style="margin-bottom:8px;">Languages</div><div class="lang-bar">${r.langs.map(([n,p,c])=>`<div style="width:${p}%;background:${c};"></div>`).join('')}</div><div class="row" style="gap:14px;margin-top:8px;flex-wrap:wrap;">${r.langs.map(([n,p,c])=>`<span class="row" style="font-size:11.5px;color:var(--fg-secondary);"><span class="status-dot" style="background:${c};"></span>${n} <span class="tabular" style="color:var(--fg-muted);">${p}%</span></span>`).join('')}</div></div></div>`:''}
+            ${state.repoTab==='danger'?`<div class="surface" style="max-width:660px;border-color:var(--bad-border);"><div class="s-row"><div class="s-row-main"><div class="s-row-title">Remove from project</div><div class="s-row-sub">Stop tracking. Files stay on disk.</div></div><button class="btn btn-secondary btn-sm" data-toast="Removed">Remove</button></div><div class="s-row"><div class="s-row-main"><div class="s-row-title">Delete local checkout</div><div class="s-row-sub">Deletes checkout; keeps repo listed.</div></div><button class="btn btn-danger-outline btn-sm" data-dlg="alert-delete-repo">Delete checkout…</button></div><div class="s-row"><div class="s-row-main"><div class="s-row-title" style="color:var(--bad);">Remove and delete</div><div class="s-row-sub">Removes tracking and deletes folder.</div></div><button class="btn btn-danger-outline btn-sm" data-dlg="alert-trash-folder">Remove &amp; delete…</button></div></div>`:''}
+          </div></div>
+          <footer class="inspector-foot"><div class="row" style="gap:12px;"><span><span class="kbd">↑↓</span> Navigate</span><span><span class="kbd">⌘,</span> Settings</span><span><span class="kbd">⌘K</span> Jump</span></div><span class="tabular">29 tracked · 26 behind</span></footer>
+        </section>
+      </div>`;
+    }
+
+    function viewReleases() {
+      return `<div class="scroll-pane"><div class="wrap-releases">
+        <div class="row-between"><div><h1 style="font-size:18px;font-weight:650;">Releases</h1><p style="font-size:12px;color:var(--fg-muted);">Click a row to expand previous versions and ${state.relFormat} filenames.</p></div><button class="btn btn-secondary btn-sm" id="rel-skel-btn">${state.relChecking?'Show loaded':'Preview loading'}</button></div>
+        <div class="surface">${state.relChecking?`<div style="padding:14px;display:flex;flex-direction:column;gap:10px;">${[1,2,3,4].map(()=>`<div class="skel" style="height:34px;"></div>`).join('')}</div>`:`<table class="rel-table"><thead><tr><th style="width:200px;">App</th><th style="width:155px;">Local</th><th style="width:155px;">Latest (${state.relFormat})</th><th style="width:86px;">Released</th><th style="width:92px;">Status</th><th style="width:118px;text-align:right;">Action</th></tr></thead><tbody>${RELEASES.map(rel=>{const exp=!!state.relExpanded[rel.id];return `<tr class="rel-row" data-rel-exp="${rel.id}"><td><div class="row min0" style="gap:9px;">${icon(rel.art,'ai-26')}<div class="min0"><div class="truncate" style="font-weight:600;">${rel.name}</div><div style="font-size:10.5px;color:var(--fg-muted);">${rel.owner}</div></div></div></td><td class="mono" style="font-size:11.5px;color:var(--fg-muted);">${rel.local}</td><td class="mono" style="font-size:11.5px;">${rel.latest}</td><td class="tabular" style="color:var(--fg-muted);">${rel.released}</td><td><span class="badge ${rel.status==='update'?'badge-warn':'badge-ok'}">${rel.status==='update'?'Update':'Latest'}</span></td><td style="text-align:right;" onclick="event.stopPropagation();"><button class="btn ${rel.status==='update'?'btn-primary':'btn-secondary'} btn-sm" data-open-act="downloads">${rel.status==='update'?'Download':'Redownload'}</button></td></tr>${exp?`<tr class="rel-expand"><td colspan="6"><div class="col" style="gap:4px;font-size:11px;color:var(--fg-muted);"><div><strong style="color:var(--fg-secondary);">Latest:</strong> <span class="mono">${rel.file}</span></div>${rel.prev.map(pv=>`<div>Previous: <span class="mono">${pv}</span></div>`).join('')}</div></td></tr>`:''}`;}).join('')}</tbody></table>`}</div>
+      </div></div>`;
+    }
+
+    function viewStore() {
+      const q = state.storeSearch.trim().toLowerCase();
+      const list = STORE_APPS.filter(a => { if (state.storeFilter==='updates'&&a.state!=='update') return false; if (state.storeFilter==='installed'&&!['installed','update'].includes(a.state)) return false; if (state.storeFilter==='available'&&a.state!=='available') return false; if (state.storeCat!=='All'&&a.cat!==state.storeCat) return false; return !q||a.name.toLowerCase().includes(q)||a.desc.toLowerCase().includes(q); });
+      const feat = STORE_APPS[0];
+      return `<div class="scroll-pane"><div class="wrap-store">
+        <div class="row-between" style="flex-wrap:wrap;gap:10px;"><div><h1 style="font-size:18px;font-weight:650;">App Store</h1><p style="font-size:12px;color:var(--fg-muted);">Install runnable releases from your tracked projects.</p></div><div class="segmented">${[['all','Discover'],['updates','Updates','1'],['installed','Installed','2'],['available','Available']].map(([k,l,n])=>`<button class="seg ${state.storeFilter===k?'active':''}" data-sf="${k}">${l}${n?`<span class="seg-n">${n}</span>`:''}</button>`).join('')}</div></div>
+        ${state.storeFilter==='all'&&!q?`<div class="spotlight"><div class="row min0" style="gap:13px;">${icon(feat.art,'ai-44')}<div class="min0"><div class="row" style="gap:7px;"><strong style="font-size:14px;">${feat.name}</strong><span class="badge badge-warn">${feat.next} ready</span></div><div class="truncate" style="font-size:12px;color:var(--fg-secondary);max-width:520px;">${feat.desc}</div></div></div><div class="row"><button class="btn btn-secondary btn-sm" data-open-store="${feat.id}">Notes</button><button class="btn btn-primary btn-sm" data-toast="Updating ${feat.name}">Update</button></div></div>`:''}
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;"><div class="row"><div class="input-wrap" style="width:210px;">${I.search}<input class="input" id="s-search" placeholder="Search apps…" value="${state.storeSearch}" /></div><div class="segmented">${['All','Design','Engineering','Photography','Developer'].map(c=>`<button class="seg ${state.storeCat===c?'active':''}" data-sc="${c}">${c}</button>`).join('')}</div></div><div class="segmented"><button class="seg ${state.storeSort==='name'?'active':''}" data-ss="name">Name</button><button class="seg ${state.storeSort==='newest'?'active':''}" data-ss="newest">Newest</button></div></div>
+        <div class="store-grid">${list.map(a=>`<article class="card card-click row-between" style="align-items:flex-start;" data-open-store="${a.id}"><div class="row min0" style="align-items:flex-start;gap:11px;">${icon(a.art,'ai-38')}<div class="min0"><div class="row" style="gap:6px;"><strong style="font-size:13px;">${a.name}</strong><span class="mono" style="font-size:10.5px;color:var(--fg-muted);">${a.ver}</span></div><div style="font-size:11px;color:var(--fg-muted);margin-bottom:3px;">${a.cat} · ${a.proj}</div><div style="font-size:11.5px;color:var(--fg-secondary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${a.desc}</div></div></div><button class="btn ${a.state==='update'?'btn-primary':'btn-secondary'} btn-sm" onclick="event.stopPropagation();" data-toast="${a.state==='installed'?'Opening':a.state==='update'?'Updating':'Installing'} ${a.name}">${a.state==='installed'?'Open':a.state==='update'?'Update':'Install'}</button></article>`).join('')}</div>
+      </div></div>`;
+    }
+
+    function viewStoreDetail() {
+      const a = storeApp();
+      return `<div class="split-full">
+        <aside class="rail" style="width:260px;padding:18px;gap:14px;overflow-y:auto;"><div class="row" style="gap:12px;">${icon(a.art,'ai-56')}<div class="min0"><h1 style="font-size:17px;font-weight:650;">${a.name}</h1><div style="font-size:11.5px;color:var(--fg-muted);">${a.cat}</div></div></div><p class="pretty" style="font-size:12px;color:var(--fg-secondary);">${a.desc}</p><div><button class="btn btn-primary" style="min-width:140px;" data-toast="Installing ${a.name}">Install ${state.storeDetailVer}</button></div><div class="surface"><div class="s-row" style="padding:8px 11px;"><span style="font-size:11px;color:var(--fg-muted);">Project</span><span style="font-size:11.5px;">${a.proj}</span></div><div class="s-row" style="padding:8px 11px;"><span style="font-size:11px;color:var(--fg-muted);">Version</span><span class="mono" style="font-size:11.5px;">${state.storeDetailVer}</span></div><div class="s-row" style="padding:8px 11px;"><span style="font-size:11px;color:var(--fg-muted);">Size</span><span class="tabular" style="font-size:11.5px;">${a.size}</span></div></div></aside>
+        <section class="scroll-pane" style="flex:1;padding:18px 22px;"><div style="max-width:720px;display:flex;flex-direction:column;gap:16px;"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;">${a.previews.map(([sk,lbl],i)=>`<div class="col" style="gap:5px;"><button class="preview-shot" data-dlg="lightbox" data-lb="${i}">${ART[sk]}</button><span style="font-size:11px;color:var(--fg-muted);">${lbl}</span></div>`).join('')}</div><div class="row-between"><h2 style="font-size:13.5px;font-weight:600;">Release Notes</h2><div class="segmented">${a.releases.map(v=>`<button class="seg mono ${state.storeDetailVer===v?'active':''}" data-sver="${v}">${v}</button>`).join('')}</div></div><div class="surface" style="padding:14px 16px;"><h3 style="font-size:13.5px;font-weight:650;margin-bottom:8px;">What's new in <span class="mono">${state.storeDetailVer}</span></h3><ul style="padding-left:18px;font-size:12.5px;color:var(--fg-secondary);display:flex;flex-direction:column;gap:5px;">${a.notes.map(n=>`<li>${n}</li>`).join('')}</ul></div></div></section>
+      </div>`;
+    }
+
+    // =========================================================================
+    // FLOATING WINDOWS & MODAL DIALOGS (Real macOS / WinForms Semantics!)
+    // =========================================================================
+    function renderFloating() {
+      let html = '';
+
+      // 1. Modeless Preferences Window (⌘, — macOS Icon Toolbar Utility Window!)
+      if (state.prefsOpen) {
+        const px = state.prefsPos.x !== null ? `${state.prefsPos.x}px` : `calc(50% - 260px)`;
+        const py = `${state.prefsPos.y}px`;
+        html += `
+          <div class="utility-window" id="win-prefs" style="width:520px;left:${px};top:${py};" role="dialog" aria-label="Settings">
+            <div class="win-titlebar" data-drag="prefs">
+              <div class="traffic-lights"><button class="tl tl-r" id="x-prefs" aria-label="Close Settings"></button><span class="tl tl-off"></span><span class="tl tl-off"></span></div>
+              <span class="win-title">${state.prefsTab==='general'?'General':state.prefsTab==='appearance'?'Appearance':'Storage & Security'}</span>
+              <span class="win-kind">Utility Window</span>
+            </div>
+            <div class="prefs-tabs">
+              <button class="prefs-tab ${state.prefsTab==='general'?'active':''}" data-ptab="general">${I.gear}<span>General</span></button>
+              <button class="prefs-tab ${state.prefsTab==='appearance'?'active':''}" data-ptab="appearance">${I.palette}<span>Appearance</span></button>
+              <button class="prefs-tab ${state.prefsTab==='security'?'active':''}" data-ptab="security">${I.shield16}<span>Security</span></button>
+            </div>
+            <div class="dialog-body" style="padding:18px 22px;">
+              ${state.prefsTab==='general'?`
+                <div class="surface">
+                  <div class="s-row"><span class="s-row-title">Startup View</span><div class="segmented"><button class="seg ${state.startup==='hub'?'active':''}" data-st="hub">Projects</button><button class="seg ${state.startup==='store'?'active':''}" data-st="store">App Store</button></div></div>
+                  <div class="s-row"><span class="s-row-title">Default Disk Layout</span><div class="segmented"><button class="seg ${state.defLayout==='flat'?'active':''}" data-dl="flat">Flat</button><button class="seg ${state.defLayout==='grouped'?'active':''}" data-dl="grouped">Grouped</button></div></div>
+                </div>`:''}
+              ${state.prefsTab==='appearance'?`
+                <div class="surface">
+                  <div class="s-row"><div class="s-row-main"><div class="s-row-title">Theme</div><div class="s-row-sub">Carbon Dark, Paper Light, or system.</div></div><div class="segmented">${[['dark','Carbon'],['light','Paper'],['system','System']].map(([k,l])=>`<button class="seg ${state.appearance===k?'active':''}" data-app="${k}">${l}</button>`).join('')}</div></div>
+                  <div class="s-row"><div class="s-row-main"><div class="s-row-title">Accent</div><div class="s-row-sub">Monochrome default or subtle highlight.</div></div><div class="segmented">${[['mono','Mono'],['copper','Copper'],['emerald','Emerald']].map(([k,l])=>`<button class="seg ${state.accent===k?'active':''}" data-acc="${k}">${l}</button>`).join('')}</div></div>
+                </div>`:''}
+              ${state.prefsTab==='security'?`
+                <div class="surface">
+                  <div class="s-row"><span class="s-row-title">Applications Folder</span><span class="mono" style="font-size:11.5px;color:var(--fg-secondary);">~/Applications</span></div>
+                  <div class="s-row"><span class="s-row-title">Managed Library</span><span class="mono truncate" style="font-size:11px;color:var(--fg-secondary);max-width:250px;">~/Library/Application Support/Release Desk</span></div>
+                  <div class="s-row"><span class="s-row-title">Credentials</span><span class="badge badge-ok">macOS Keychain</span></div>
+                  <div class="s-row"><span class="s-row-title">Offline Backup</span><span class="mono" style="font-size:11px;color:var(--fg-secondary);">.release-desk/data.json</span></div>
+                </div>`:''}
+            </div>
+          </div>`;
+      }
+
+      // 2. Modeless Floating Activity / Transfers Window (NO scrim! Click repos underneath!)
+      if (state.activityOpen) {
+        const ax = state.activityPos.x !== null ? `${state.activityPos.x}px` : `auto`;
+        const ar = state.activityPos.x !== null ? `auto` : `24px`;
+        const ay = state.activityPos.y !== null ? `${state.activityPos.y}px` : `auto`;
+        const ab = state.activityPos.y !== null ? `auto` : `24px`;
+        html += `
+          <div class="utility-window" id="win-activity" style="width:360px;left:${ax};right:${ar};top:${ay};bottom:${ab};" role="dialog" aria-label="Activity">
+            <div class="win-titlebar" data-drag="activity">
+              <div class="traffic-lights"><button class="tl tl-r" id="x-activity" aria-label="Close Activity"></button><span class="tl tl-off"></span><span class="tl tl-off"></span></div>
+              <span class="win-title">Activity · 2 running</span>
+              <span class="win-kind">Modeless</span>
+            </div>
+            <div style="padding:8px 12px;border-bottom:1px solid var(--border-subtle);background:var(--bg-win);">
+              <div class="segmented" style="width:100%;display:flex;">
+                <button class="seg ${state.activityTab==='git'?'active':''}" style="flex:1;justify-content:center;" data-atab="git">Git Updates <span class="seg-n">1</span></button>
+                <button class="seg ${state.activityTab==='downloads'?'active':''}" style="flex:1;justify-content:center;" data-atab="downloads">Downloads <span class="seg-n">1</span></button>
+              </div>
+            </div>
+            <div class="dialog-body" style="padding:10px 12px;max-height:260px;">
+              ${state.activityTab==='git'?`
+                <div class="card col" style="padding:9px 11px;"><div class="row-between"><div class="row">${icon('figcraft','ai-22')}<strong style="font-size:12px;">figcraft</strong></div><span class="badge badge-warn">Pulling</span></div><div class="progress-track"><div class="progress-fill" style="width:68%;"></div></div></div>
+                <div class="card row-between" style="padding:9px 11px;"><div class="row">${icon('craftany','ai-22')}<div><strong style="font-size:12px;">craft-anything</strong><div style="font-size:10.5px;color:var(--fg-muted);">Done 2m ago</div></div></div><span class="badge badge-ok">Done</span></div>
+                <div class="card row-between" style="padding:9px 11px;"><div class="row">${icon('wordcraft','ai-22')}<div><strong style="font-size:12px;">wordcraft</strong><div style="font-size:10.5px;color:var(--bad);">.git/index.lock</div></div></div><button class="btn btn-secondary btn-sm" data-dlg="alert-stale-lock">Fix…</button></div>`
+              :`<div class="card col" style="padding:9px 11px;"><div class="row-between"><div class="row">${icon('wordcraft','ai-22')}<strong style="font-size:12px;">wordcraft</strong></div><button class="btn btn-secondary btn-sm" data-toast="Cancelled">Cancel</button></div><div class="mono" style="font-size:10px;color:var(--fg-muted);">wordcraft-0.22.0-aarch64.dmg</div><div class="progress-track"><div class="progress-fill" style="width:62%;"></div></div><div class="row-between tabular" style="font-size:10.5px;color:var(--fg-muted);"><span>110 / 177 MB</span><span>62%</span></div></div>`}
+            </div>
+            <div class="dialog-foot"><span style="font-size:10.5px;color:var(--fg-muted);">Drag titlebar · work underneath</span><button class="btn btn-ghost btn-sm" data-toast="Cleared finished">Clear</button></div>
+          </div>`;
+      }
+
+      // 3. Modal Dialogs / Sheets (Float over live underlying window!)
+      if (state.dialog === 'wizard') {
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win" style="max-width:540px;" role="dialog">
+          <div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">${state.wizardEditing?'Edit Project':'New Project'} · Step ${state.wizardStep} of 2</span><span class="win-kind">Modal Sheet</span></div>
+          <div class="dialog-body">
+            ${state.wizardStep===1?`
+              <div class="col" style="gap:5px;"><label style="font-size:11.5px;font-weight:600;">Project name</label><input class="input" value="ArtCraft" /></div>
+              <div class="col" style="gap:5px;"><label style="font-size:11.5px;font-weight:600;">Folder on disk</label><div class="row"><input class="input mono" value="/Volumes/Devansh2/codes/ArtCraft" /><button class="btn btn-secondary btn-sm" data-toast="Opening folder picker…">Choose…</button></div></div>
+              <div class="col" style="gap:6px;"><span style="font-size:11.5px;font-weight:600;">Disk layout</span><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><button class="layout-pick ${state.wizardLayout==='flat'?'selected':''}" data-wl="flat"><strong style="font-size:12px;">Flat</strong><div class="tree-box">ArtCraft/<br/>├── figcraft/<br/>└── wordcraft/</div></button><button class="layout-pick ${state.wizardLayout==='grouped'?'selected':''}" data-wl="grouped"><strong style="font-size:12px;">Grouped</strong><div class="tree-box">ArtCraft/<br/>└── storytold/<br/>&nbsp;&nbsp;&nbsp;&nbsp;└── figcraft/</div></button></div></div>`
+            :`<div class="row" style="flex-wrap:wrap;gap:5px;">${PROVIDERS.map(pv=>`<button class="provider-chip ${state.wizardProv===pv?'selected':''}" data-wp="${pv}">${pv}</button>`).join('')}</div>
+              ${state.wizardConnected?`<div class="notice notice-ok"><div><div class="notice-title">Connected as @devenvoy</div><div class="notice-sub">Saved in macOS Keychain.</div></div><button class="btn btn-secondary btn-sm" id="w-disc">Disconnect</button></div>`:`<div class="notice"><div><div class="notice-title">Detected @devenvoy in Keychain</div><div class="notice-sub">Instant connection with existing credentials.</div></div><button class="btn btn-primary btn-sm" id="w-conn">Connect</button></div><button class="btn btn-ghost btn-sm" style="align-self:flex-start;" id="w-alt">${state.wizardAltAuth?I.down:I.right}<span>Use a different sign-in method…</span></button>${state.wizardAltAuth?`<div class="col" style="gap:9px;padding:11px;border-radius:8px;background:var(--bg-surface-inset);border:1px solid var(--border-subtle);"><div class="segmented" style="align-self:flex-start;"><button class="seg ${state.wizardAuthMode==='token'?'active':''}" data-wa="token">Token</button><button class="seg ${state.wizardAuthMode==='device'?'active':''}" data-wa="device">Device Code</button><button class="seg ${state.wizardAuthMode==='webview'?'active':''}" data-wa="webview">Webview</button></div>${state.wizardAuthMode==='token'?`<div class="row"><input class="input mono" type="password" placeholder="Personal access token" /><button class="btn btn-secondary btn-sm" id="w-savetok">Save</button></div>`:state.wizardAuthMode==='device'?`<div class="row-between"><span class="mono" style="font-size:15px;font-weight:700;letter-spacing:0.12em;">RD94-K7XM</span><button class="btn btn-secondary btn-sm" data-toast="Copied">${I.copy}<span>Copy</span></button></div>`:`<div class="row-between"><span style="font-size:12px;color:var(--fg-secondary);">Open native OAuth window</span><button class="btn btn-secondary btn-sm" data-toast="Opening sign-in…">Sign in</button></div>`}</div>`:''}`}`}
+          </div>
+          <div class="dialog-foot"><button class="btn btn-secondary btn-sm" id="w-back">${state.wizardStep===1?'Cancel':'Back'}</button><button class="btn btn-primary btn-sm" id="w-next">${state.wizardStep===1?'Continue…':(state.wizardEditing?'Save':'Create Project')}</button></div>
+        </div></div>`;
+      }
+
+      if (state.dialog === 'proj-props') {
+        const p = proj();
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win" style="max-width:520px;" role="dialog">
+          <div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">${p.name} — Properties</span><span class="win-kind">Dialog</span></div>
+          <div class="prop-tabs">
+            <button class="prop-tab ${state.propTab==='general'?'active':''}" data-prtab="general">General</button>
+            <button class="prop-tab ${state.propTab==='maintenance'?'active':''}" data-prtab="maintenance">Maintenance</button>
+            <button class="prop-tab ${state.propTab==='danger'?'active':''}" data-prtab="danger">Danger Zone</button>
+          </div>
+          <div class="dialog-body">
+            ${state.propTab==='general'?`<div class="surface">
+              <div class="s-row"><span class="s-row-title">Folder</span><span class="mono truncate" style="font-size:11px;color:var(--fg-secondary);max-width:290px;">${p.path}</span></div>
+              <div class="s-row"><span class="s-row-title">Provider</span><span class="chip">${I.gh} ${p.provider} · @${p.account}</span></div>
+              <div class="s-row"><span class="s-row-title">Disk Layout</span><span class="chip">${p.layout}</span></div>
+            </div><div><button class="btn btn-secondary btn-sm" id="pp-edit">Edit Provider &amp; Folder…</button></div>`:''}
+            ${state.propTab==='maintenance'?`<div class="surface">
+              <div class="s-row"><div class="s-row-main"><div class="s-row-title">Import existing repos</div><div class="s-row-sub">Scan folder for local Git checkouts.</div></div><button class="btn btn-secondary btn-sm" data-dlg="import-repos">Scan…</button></div>
+              <div class="s-row"><div class="s-row-main"><div class="s-row-title">Cache &amp; icons</div><div class="s-row-sub">Clear cache or regenerate icons.</div></div><div class="row"><button class="btn btn-secondary btn-sm" data-toast="Cache cleared">Clear</button><button class="btn btn-secondary btn-sm" data-toast="Regenerating…">Recreate</button></div></div>
+              <div class="s-row"><div class="s-row-main"><div class="s-row-title">Auto-refresh stale indexes</div><div class="s-row-sub">Every 6h (low priority).</div></div><button class="switch ${state.staleIdx?'on':''}" id="sw-stale"></button></div>
+            </div>`:''}
+            ${state.propTab==='danger'?`<div class="surface" style="border-color:var(--bad-border);"><div class="s-row"><div class="s-row-main"><div class="s-row-title">Delete project</div><div class="s-row-sub">Removes from Release Desk. Files stay on disk.</div></div><button class="btn btn-danger-outline btn-sm" data-dlg="alert-delete-project">Delete…</button></div></div>`:''}
+          </div>
+          <div class="dialog-foot"><span></span><button class="btn btn-primary btn-sm" data-cdlg>Done</button></div>
+        </div></div>`;
+      }
+
+      if (state.dialog === 'add-source') {
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win dialog-sm"><div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">Add Source</span><span class="win-kind">Dialog</span></div><div class="dialog-body"><label style="font-size:11.5px;font-weight:600;">GitHub user or organization</label><input class="input mono" placeholder="e.g. storytold" /></div><div class="dialog-foot"><button class="btn btn-secondary btn-sm" data-cdlg>Cancel</button><button class="btn btn-primary btn-sm" data-cdlg data-toast="Source added">Add</button></div></div></div>`;
+      }
+
+      if (state.dialog === 'choose-repos') {
+        const all = [{id:'figcraft',name:'figcraft',art:'figcraft',owner:'storytold',lang:'Rust',label:'Cloned',tone:'badge-ok'},{id:'craft-anything',name:'craft-anything',art:'craftany',owner:'storytold',lang:'Rust',label:'Cloned',tone:'badge-ok'},{id:'wordcraft',name:'wordcraft',art:'wordcraft',owner:'storytold',lang:'Rust',label:'Cloned',tone:'badge-ok'},{id:'cadcraft',name:'cadcraft',art:'cadcraft',owner:'storytold',lang:'Rust',label:'Empty dir',tone:'badge-warn'},{id:'soundcraft',name:'soundcraft',art:'soundcraft',owner:'tangency-labs',lang:'C++',label:'Ready',tone:''},{id:'pixel-forge',name:'lightcraft',art:'lightcraft',owner:'storytold',lang:'Rust',label:'Conflict',tone:'badge-bad'}];
+        const cq = state.chooseSearch.trim().toLowerCase();
+        const items = all.filter(it=>{const chk=!!state.chooseChecked[it.id];if(state.chooseFilter==='sel'&&!chk)return false;if(state.chooseFilter==='unsel'&&chk)return false;return !cq||it.name.includes(cq)||it.owner.includes(cq);});
+        const cnt = Object.values(state.chooseChecked).filter(Boolean).length;
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win dialog-lg"><div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">Choose Repositories — @storytold</span><span class="win-kind">Sheet</span></div><div class="dialog-body"><div class="row-between" style="flex-wrap:wrap;gap:6px;"><div class="input-wrap" style="width:220px;">${I.search}<input class="input" id="ch-s" placeholder="Search…" value="${state.chooseSearch}" /></div><div class="row"><div class="segmented">${[['all','All'],['sel','Selected'],['unsel','Unselected']].map(([k,l])=>`<button class="seg ${state.chooseFilter===k?'active':''}" data-cf="${k}">${l}</button>`).join('')}</div><button class="btn btn-secondary btn-sm" id="ch-all">All</button><button class="btn btn-ghost btn-sm" id="ch-none">None</button></div></div><div class="surface">${items.map(it=>`<button class="s-row card-click" style="width:100%;text-align:left;padding:8px 12px;" data-tc="${it.id}"><div class="row min0" style="gap:10px;"><span class="checkbox ${state.chooseChecked[it.id]?'checked':''}">${state.chooseChecked[it.id]?I.check:''}</span>${icon(it.art,'ai-22')}<span><strong style="font-size:12.5px;">${it.name}</strong> <span style="font-size:11px;color:var(--fg-muted);">${it.owner} · ${it.lang}</span></span></div><span class="badge ${it.tone}">${it.label}</span></button>`).join('')}</div></div><div class="dialog-foot"><span class="tabular" style="font-size:11.5px;color:var(--fg-muted);">${cnt} selected</span><div class="row"><button class="btn btn-secondary btn-sm" data-cdlg>Cancel</button><button class="btn btn-primary btn-sm" data-dlg="clone-review">Review Destinations…</button></div></div></div></div>`;
+      }
+
+      if (state.dialog === 'clone-review') {
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win dialog-lg"><div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">Clone Destination Review</span><span class="win-kind">Sheet</span></div><div class="dialog-body"><div class="surface"><div class="s-row"><div class="row">${icon('cadcraft','ai-22')}<strong>cadcraft</strong></div><span class="mono truncate" style="font-size:11px;color:var(--fg-muted);flex:1;">/Volumes/Devansh2/codes/ArtCraft/cadcraft</span><span class="badge badge-ok">Ready</span></div><div class="s-row"><div class="row">${icon('lightcraft','ai-22')}<strong>lightcraft</strong></div><span class="mono truncate" style="font-size:11px;color:var(--fg-muted);flex:1;">/Volumes/Devansh2/codes/ArtCraft/lightcraft</span><span class="badge badge-warn">Non-empty</span></div></div></div><div class="dialog-foot"><button class="btn btn-secondary btn-sm" data-dlg="choose-repos">← Back</button><button class="btn btn-primary btn-sm" data-cdlg data-toast="Cloning 1 repository">Clone Selected (1)</button></div></div></div>`;
+      }
+
+      if (state.dialog === 'import-repos') {
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win dialog-lg"><div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">Import Local Repositories</span><span class="win-kind">Dialog</span></div><div class="dialog-body"><div class="row" style="gap:9px;">${avatar('orgStorytold','oa-34')}<div><div style="font-size:12.5px;font-weight:600;">3 Git checkouts discovered</div><div class="mono" style="font-size:11px;color:var(--fg-muted);">/Volumes/Devansh2/codes/ArtCraft</div></div></div><input class="input mono" value="storytold" /><div class="surface">${[['figcraft','figcraft'],['wordcraft','wordcraft'],['lightcraft','lightcraft']].map(([n,ak])=>`<div class="s-row" style="padding:8px 12px;"><div class="row" style="gap:10px;"><span class="checkbox checked">${I.check}</span>${icon(ak,'ai-22')}<span><strong>${n}</strong> <span class="mono" style="font-size:11px;color:var(--fg-muted);">main</span></span></div><span class="chip">Rust</span></div>`).join('')}</div></div><div class="dialog-foot"><span class="tabular" style="font-size:11.5px;color:var(--fg-muted);">3 selected</span><div class="row"><button class="btn btn-secondary btn-sm" data-cdlg>Cancel</button><button class="btn btn-primary btn-sm" data-cdlg data-toast="Imported 3 repos">Import (3)</button></div></div></div></div>`;
+      }
+
+      if (state.dialog === 'lightbox') {
+        const a = storeApp(); const idx = ((state.lbIdx % a.previews.length) + a.previews.length) % a.previews.length; const [sk, lbl] = a.previews[idx];
+        html += `<div class="dialog-scrim" data-scrim><div class="dialog-win dialog-lg"><div class="win-titlebar" style="cursor:default;"><div class="traffic-lights"><button class="tl tl-r" data-cdlg></button></div><span class="win-title">${a.name} — ${lbl} (${idx+1}/${a.previews.length})</span><span class="win-kind">Preview</span></div><div class="dialog-body"><div class="preview-shot">${ART[sk]}</div></div><div class="dialog-foot"><button class="btn btn-secondary btn-sm" id="lb-p">${I.left} Prev</button><button class="btn btn-secondary btn-sm" id="lb-n">Next ${I.right}</button></div></div></div>`;
+      }
+
+      // 4. Native NSAlert / Windows TaskDialog Confirmation
+      if (state.dialog && state.dialog.startsWith('alert-')) {
+        const r = repo();
+        const cfg = {
+          'alert-delete-repo': { t: `Delete checkout "${r.name}"?`, d: `Local files are permanently deleted. The repository stays listed in this project. Type "${r.name}" to confirm.`, req: r.name, c: 'Delete' },
+          'alert-trash-folder': { t: `Move "${r.name}" to Trash?`, d: `Moves this incomplete folder and its contents to the macOS Trash. Type "${r.name}" to confirm.`, req: r.name, c: 'Move to Trash', pv: ['.DS_Store','README.draft.md','assets/'] },
+          'alert-stale-lock': { t: `Remove stale Git locks?`, d: `Deletes .git/index.lock. Only proceed if no Git operation is running. Type "${r.name}" to confirm.`, req: r.name, c: 'Remove Locks' },
+          'alert-delete-source': { t: 'Remove source "@storytold"?', d: 'Stops tracking this profile. Cloned repositories on disk are untouched.', c: 'Remove' },
+          'alert-delete-project': { t: `Delete project "${proj().name}"?`, d: 'Removes this project from Release Desk. Its folder on disk stays untouched.', c: 'Delete Project' }
+        }[state.dialog];
+        const ok = !cfg.req || state.delText.trim() === cfg.req;
+        html += `<div class="dialog-scrim alert" data-scrim><div class="dialog-win dialog-alert dialog-danger" role="alertdialog"><div class="dialog-body" style="padding:20px 20px 14px;gap:12px;"><div class="row" style="align-items:flex-start;gap:12px;">${I.warnLg}<div class="col" style="gap:5px;"><h2 style="font-size:13.5px;font-weight:650;">${cfg.t}</h2><p style="font-size:12px;color:var(--fg-secondary);">${cfg.d}</p></div></div>${cfg.pv?`<div class="tree-box">${cfg.pv.join('<br/>')}</div>`:''}${cfg.req?`<input class="input mono" id="del-in" placeholder="${cfg.req}" value="${state.delText}" />`:''}</div><div class="dialog-foot" style="justify-content:flex-end;"><button class="btn btn-secondary btn-sm" data-cdlg>Cancel</button><button class="btn btn-danger-solid btn-sm" id="del-go" ${ok?'':'disabled'}>${cfg.c}</button></div></div></div>`;
+      }
+
+      // 5. Command Palette (Spotlight-style floating launcher)
+      if (state.cmdkOpen) {
+        const q = state.cmdkQuery.trim().toLowerCase();
+        const cmds = [['Open Repositories',()=>nav('repos')],['Open Projects Hub',()=>nav('hub')],['Open Releases',()=>nav('releases')],['Open App Store',()=>nav('store')],['New Project…',()=>{state.wizardEditing=false;state.wizardStep=1;state.dialog='wizard';render();}],['Project Properties…',()=>{state.dialog='proj-props';render();}],['Settings… (⌘,)',()=>{state.prefsOpen=true;render();}],['Show Activity Window',()=>{state.activityOpen=true;render();}],[`Switch to ${state.theme==='dark'?'Paper Light':'Carbon Dark'}`,()=>{state.theme=state.theme==='dark'?'light':'dark';state.appearance=state.theme;render();}]].filter(([l])=>!q||l.toLowerCase().includes(q));
+        html += `<div class="dialog-scrim cmdk" id="k-scrim"><div class="cmdk-box"><input class="cmdk-input" id="k-in" placeholder="Jump to view, dialog, or window…" value="${state.cmdkQuery}" autofocus /><div class="cmdk-list">${cmds.map(([l],i)=>`<button class="cmdk-item ${i===0?'active':''}" data-ki="${i}"><span>${l}</span><span class="kbd">↵</span></button>`).join('')}</div></div></div>`;
+      }
+
+      if (state.toast) html += `<div class="toast">${I.check}<span>${state.toast}</span></div>`;
+      return html;
+    }
+
+    function render() {
+      renderStudio(); renderCompare();
+      const sm = document.getElementById('stage-main');
+      if (state.welcomeMode) {
+        sm.innerHTML = renderWelcomeWindow();
+      } else {
+        const body = { hub: viewHub, overview: viewOverview, sources: viewSources, repos: viewRepos, releases: viewReleases, store: viewStore, 'store-detail': viewStoreDetail }[state.route]();
+        sm.innerHTML = `<section class="app-window" id="app-window">${renderSidebar()}<div class="main-col">${renderToolbar()}<div class="viewport">${body}</div></div></section>`;
+      }
+      document.getElementById('floating-layer').innerHTML = renderFloating();
+      bind();
+    }
+
+    function bindDrag(el, key) {
+      if (!el) return;
+      el.onmousedown = (e) => {
+        if (e.target.closest('button')) return;
+        const win = el.parentElement;
+        const rect = win.getBoundingClientRect();
+        const ox = e.clientX - rect.left, oy = e.clientY - rect.top;
+        const move = (ev) => {
+          const nx = Math.max(8, Math.min(window.innerWidth - rect.width - 8, ev.clientX - ox));
+          const ny = Math.max(46, Math.min(window.innerHeight - rect.height - 8, ev.clientY - oy));
+          win.style.left = nx + 'px'; win.style.top = ny + 'px'; win.style.right = 'auto'; win.style.bottom = 'auto';
+          if (key === 'prefs') state.prefsPos = { x: nx, y: ny };
+          else state.activityPos = { x: nx, y: ny };
+        };
+        const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
+        document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+      };
+    }
+
+    function bind() {
+      // Studio bar
+      document.querySelectorAll('[data-sact]').forEach(b => b.onclick = () => {
+        const a = b.dataset.sact;
+        if (a.startsWith('r:')) nav(a.slice(2));
+        else if (a === 'win:welcome') { state.welcomeMode = !state.welcomeMode; render(); }
+        else if (a === 'win:prefs') { state.prefsOpen = !state.prefsOpen; render(); }
+        else if (a === 'win:activity') { state.activityOpen = !state.activityOpen; render(); }
+        else if (a === 'win:cmdk') { state.cmdkOpen = !state.cmdkOpen; state.cmdkQuery = ''; render(); }
+        else if (a.startsWith('dlg:')) { state.welcomeMode = false; state.delText = ''; state.wizardEditing = false; state.wizardStep = 1; state.dialog = a.slice(4); render(); }
+      });
+      document.querySelectorAll('.swatch-dot').forEach(b => b.onclick = () => { state.accent = b.dataset.accent; render(); });
+
+      // Global delegated binds
+      document.querySelectorAll('[data-nav]').forEach(el => el.onclick = () => nav(el.dataset.nav));
+      document.querySelectorAll('[data-proj]').forEach(el => el.onclick = () => { const id = el.dataset.proj; state.expandedProject = state.expandedProject === id ? null : id; state.activeProject = id; render(); });
+      document.querySelectorAll('[data-psec]').forEach(el => el.onclick = () => { const [pid, sec] = el.dataset.psec.split(':'); nav(sec, { project: pid }); });
+      document.querySelectorAll('[data-open-proj]').forEach(el => el.onclick = () => nav('overview', { project: el.dataset.openProj }));
+      document.querySelectorAll('[data-open-repo]').forEach(el => el.onclick = () => { state.selectedRepo = el.dataset.openRepo; nav('repos'); });
+      document.querySelectorAll('[data-open-store]').forEach(el => el.onclick = () => { state.storeDetailId = el.dataset.openStore; state.storeDetailVer = storeApp().releases[0]; nav('store-detail'); });
+      document.querySelectorAll('[data-dlg]').forEach(el => el.onclick = (e) => { e.stopPropagation(); state.delText = ''; if (el.dataset.lb !== undefined) state.lbIdx = Number(el.dataset.lb); state.dialog = el.dataset.dlg; render(); });
+      document.querySelectorAll('[data-cdlg]').forEach(el => el.onclick = () => { state.dialog = null; render(); });
+      document.querySelectorAll('[data-scrim]').forEach(el => el.onclick = (e) => { if (e.target === el) { state.dialog = null; render(); } });
+      document.querySelectorAll('[data-toast]').forEach(el => el.onclick = (e) => { e.stopPropagation(); toast(el.dataset.toast); });
+      document.querySelectorAll('[data-close-welcome]').forEach(el => el.onclick = () => { state.welcomeMode = false; state.route = 'hub'; render(); });
+      document.querySelectorAll('[data-open-act]').forEach(el => el.onclick = () => { state.activityTab = el.dataset.openAct; state.activityOpen = true; render(); });
+
+      const op = document.getElementById('open-prefs'); if (op) op.onclick = () => { state.prefsOpen = true; render(); };
+      const xp = document.getElementById('x-prefs'); if (xp) xp.onclick = () => { state.prefsOpen = false; render(); };
+      const oa = document.getElementById('open-activity'); if (oa) oa.onclick = () => { state.activityOpen = !state.activityOpen; render(); };
+      const xa = document.getElementById('x-activity'); if (xa) xa.onclick = () => { state.activityOpen = false; render(); };
+      const ok = document.getElementById('open-cmdk'); if (ok) ok.onclick = () => { state.cmdkOpen = true; state.cmdkQuery = ''; render(); };
+      const hb = document.getElementById('h-back'); if (hb) hb.onclick = () => { if (state.histIdx>0) { state.histIdx--; state.route = state.history[state.histIdx]; render(); } };
+      const hf = document.getElementById('h-fwd'); if (hf) hf.onclick = () => { if (state.histIdx<state.history.length-1) { state.histIdx++; state.route = state.history[state.histIdx]; render(); } };
+      const af = document.getElementById('tb-af'); if (af) af.onclick = () => { state.autoFetch = !state.autoFetch; toast(`Auto-fetch ${state.autoFetch?'On':'Off'}`); };
+      const pa = document.getElementById('tb-pull-act'); if (pa) pa.onclick = () => { state.activityTab = 'git'; state.activityOpen = true; render(); };
+      const da = document.getElementById('tb-dl-act'); if (da) da.onclick = () => { state.activityTab = 'downloads'; state.activityOpen = true; render(); };
+
+      bindDrag(document.querySelector('[data-drag="prefs"]'), 'prefs');
+      bindDrag(document.querySelector('[data-drag="activity"]'), 'activity');
+
+      document.querySelectorAll('[data-hl]').forEach(el => el.onclick = () => { state.hubLayout = el.dataset.hl; render(); });
+      document.querySelectorAll('[data-sl]').forEach(el => el.onclick = () => { state.sourcesLayout = el.dataset.sl; render(); });
+      document.querySelectorAll('[data-rf]').forEach(el => el.onclick = () => { state.repoFilter = el.dataset.rf; render(); });
+      document.querySelectorAll('[data-srepo]').forEach(el => el.onclick = () => { state.selectedRepo = el.dataset.srepo; state.editorOpen = false; state.moreOpen = false; render(); });
+      document.querySelectorAll('[data-rtab]').forEach(el => el.onclick = () => { state.repoTab = el.dataset.rtab; render(); });
+      const rs = document.getElementById('r-search'); if (rs) rs.oninput = (e) => { state.repoSearch = e.target.value; const p = e.target.selectionStart; render(); const n = document.getElementById('r-search'); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+      const edb = document.getElementById('ed-btn'); if (edb) edb.onclick = (e) => { e.stopPropagation(); state.editorOpen = !state.editorOpen; state.moreOpen = false; render(); };
+      document.querySelectorAll('[data-ed]').forEach(el => el.onclick = () => { state.editor = el.dataset.ed; state.editorOpen = false; render(); });
+      const mb = document.getElementById('more-btn'); if (mb) mb.onclick = (e) => { e.stopPropagation(); state.moreOpen = !state.moreOpen; state.editorOpen = false; render(); };
+
+      const tf = document.getElementById('tb-fmt'); if (tf) tf.onclick = (e) => { e.stopPropagation(); state.relFmtOpen = !state.relFmtOpen; render(); };
+      document.querySelectorAll('[data-fmt]').forEach(el => el.onclick = () => { state.relFormat = el.dataset.fmt; state.relFmtOpen = false; render(); });
+      const rc = document.getElementById('tb-rel-check'); if (rc) rc.onclick = () => { state.relChecking = !state.relChecking; render(); };
+      const rsb = document.getElementById('rel-skel-btn'); if (rsb) rsb.onclick = () => { state.relChecking = !state.relChecking; render(); };
+      document.querySelectorAll('[data-rel-exp]').forEach(el => el.onclick = () => { const id = el.dataset.relExp; state.relExpanded[id] = !state.relExpanded[id]; render(); });
+
+      document.querySelectorAll('[data-sf]').forEach(el => el.onclick = () => { state.storeFilter = el.dataset.sf; render(); });
+      document.querySelectorAll('[data-sc]').forEach(el => el.onclick = () => { state.storeCat = el.dataset.sc; render(); });
+      document.querySelectorAll('[data-ss]').forEach(el => el.onclick = () => { state.storeSort = el.dataset.ss; render(); });
+      document.querySelectorAll('[data-sver]').forEach(el => el.onclick = () => { state.storeDetailVer = el.dataset.sver; render(); });
+      const ss = document.getElementById('s-search'); if (ss) ss.oninput = (e) => { state.storeSearch = e.target.value; const p = e.target.selectionStart; render(); const n = document.getElementById('s-search'); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+
+      // Floating window tabs
+      document.querySelectorAll('[data-ptab]').forEach(el => el.onclick = () => { state.prefsTab = el.dataset.ptab; render(); });
+      document.querySelectorAll('[data-atab]').forEach(el => el.onclick = () => { state.activityTab = el.dataset.atab; render(); });
+      document.querySelectorAll('[data-prtab]').forEach(el => el.onclick = () => { state.propTab = el.dataset.prtab; render(); });
+      document.querySelectorAll('[data-app]').forEach(el => el.onclick = () => { state.appearance = el.dataset.app; state.theme = el.dataset.app==='light'?'light':'dark'; render(); });
+      document.querySelectorAll('[data-acc]').forEach(el => el.onclick = () => { state.accent = el.dataset.acc; render(); });
+      document.querySelectorAll('[data-st]').forEach(el => el.onclick = () => { state.startup = el.dataset.st; render(); });
+      document.querySelectorAll('[data-dl]').forEach(el => el.onclick = () => { state.defLayout = el.dataset.dl; render(); });
+      const ppe = document.getElementById('pp-edit'); if (ppe) ppe.onclick = () => { state.wizardEditing = true; state.wizardStep = 1; state.dialog = 'wizard'; render(); };
+      const sws = document.getElementById('sw-stale'); if (sws) sws.onclick = () => { state.staleIdx = !state.staleIdx; render(); };
+
+      // Wizard
+      document.querySelectorAll('[data-wl]').forEach(el => el.onclick = () => { state.wizardLayout = el.dataset.wl; render(); });
+      document.querySelectorAll('[data-wp]').forEach(el => el.onclick = () => { state.wizardProv = el.dataset.wp; render(); });
+      document.querySelectorAll('[data-wa]').forEach(el => el.onclick = () => { state.wizardAuthMode = el.dataset.wa; render(); });
+      const wc = document.getElementById('w-conn'); if (wc) wc.onclick = () => { state.wizardConnected = true; render(); };
+      const wd = document.getElementById('w-disc'); if (wd) wd.onclick = () => { state.wizardConnected = false; render(); };
+      const wa = document.getElementById('w-alt'); if (wa) wa.onclick = () => { state.wizardAltAuth = !state.wizardAltAuth; render(); };
+      const wst = document.getElementById('w-savetok'); if (wst) wst.onclick = () => { state.wizardConnected = true; toast('Token saved to Keychain'); };
+      const wb = document.getElementById('w-back'); if (wb) wb.onclick = () => { if (state.wizardStep===1) state.dialog=null; else state.wizardStep=1; render(); };
+      const wn = document.getElementById('w-next'); if (wn) wn.onclick = () => { if (state.wizardStep===1) state.wizardStep=2; else { state.dialog=null; toast(state.wizardEditing?'Project updated':'Project created'); } render(); };
+
+      // Choose Repos & Lightbox & Alerts
+      const chs = document.getElementById('ch-s'); if (chs) chs.oninput = (e) => { state.chooseSearch = e.target.value; const p = e.target.selectionStart; render(); const n = document.getElementById('ch-s'); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+      document.querySelectorAll('[data-cf]').forEach(el => el.onclick = () => { state.chooseFilter = el.dataset.cf; render(); });
+      document.querySelectorAll('[data-tc]').forEach(el => el.onclick = () => { state.chooseChecked[el.dataset.tc] = !state.chooseChecked[el.dataset.tc]; render(); });
+      const cha = document.getElementById('ch-all'); if (cha) cha.onclick = () => { Object.keys(state.chooseChecked).forEach(k=>state.chooseChecked[k]=true); render(); };
+      const chn = document.getElementById('ch-none'); if (chn) chn.onclick = () => { Object.keys(state.chooseChecked).forEach(k=>state.chooseChecked[k]=false); render(); };
+      const lbp = document.getElementById('lb-p'); if (lbp) lbp.onclick = () => { state.lbIdx--; render(); };
+      const lbn = document.getElementById('lb-n'); if (lbn) lbn.onclick = () => { state.lbIdx++; render(); };
+      const di = document.getElementById('del-in'); if (di) di.oninput = (e) => { state.delText = e.target.value; const b = document.getElementById('del-go'); if (b) b.disabled = state.delText.trim() !== di.placeholder; };
+      const dg = document.getElementById('del-go'); if (dg) dg.onclick = () => { state.dialog = null; state.delText = ''; toast('Action completed'); };
+
+      // Command Palette
+      const ks = document.getElementById('k-scrim'); if (ks) ks.onclick = (e) => { if (e.target === ks) { state.cmdkOpen = false; render(); } };
+      const ki = document.getElementById('k-in'); if (ki) { ki.focus(); ki.oninput = (e) => { state.cmdkQuery = e.target.value; render(); }; }
+      document.querySelectorAll('[data-ki]').forEach(el => el.onclick = () => {
+        const q = state.cmdkQuery.trim().toLowerCase();
+        const cmds = [['open repositories',()=>nav('repos')],['open projects hub',()=>nav('hub')],['open releases',()=>nav('releases')],['open app store',()=>nav('store')],['new project…',()=>{state.wizardEditing=false;state.wizardStep=1;state.dialog='wizard';}],['project properties…',()=>{state.dialog='proj-props';}],['settings… (⌘,)',()=>{state.prefsOpen=true;}],['show activity window',()=>{state.activityOpen=true;}],[`switch to ${state.theme==='dark'?'paper light':'carbon dark'}`,()=>{state.theme=state.theme==='dark'?'light':'dark';state.appearance=state.theme;}]].filter(([l])=>!q||l.includes(q));
+        state.cmdkOpen = false; cmds[Number(el.dataset.ki)]?.[1](); render();
+      });
+    }
+
+    document.getElementById('btn-theme').onclick = () => { state.theme = state.theme==='dark'?'light':'dark'; state.appearance = state.theme; render(); };
+    document.getElementById('btn-compare').onclick = () => { state.showCompare = !state.showCompare; render(); };
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==='k') { e.preventDefault(); state.cmdkOpen = !state.cmdkOpen; state.cmdkQuery = ''; render(); }
+      else if ((e.metaKey||e.ctrlKey) && e.key===',') { e.preventDefault(); state.prefsOpen = !state.prefsOpen; render(); }
+      else if (e.key==='Escape') { state.cmdkOpen = false; state.dialog = null; state.editorOpen = false; state.moreOpen = false; state.relFmtOpen = false; render(); }
+    });
+    render();
+  </script>
+</body>
+</html>

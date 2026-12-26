@@ -1,10 +1,14 @@
 //! Desktop GUI workspace views.
 
+pub mod activity_panel;
+pub mod command_palette;
 pub mod git_update_queue;
 pub mod hub;
 pub mod installers;
 pub mod onboarding;
 pub mod overview;
+pub mod project_delete_dialog;
+pub mod project_properties_dialog;
 pub mod project_repository_status;
 pub mod project_setup;
 pub mod project_sources;
@@ -14,6 +18,7 @@ pub mod reconcile;
 pub mod repositories;
 pub mod repository_action_dialog;
 pub mod settings;
+pub mod settings_window;
 pub mod store;
 pub mod welcome;
 
