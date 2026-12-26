@@ -26,19 +26,451 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, black, div, px,
-    white,
+    App, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    RenderOnce, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, black, div, px, white,
 };
 use header::{InspectorHeaderProps, render_inspector_header};
-use rail::{RailProps, render_repo_rail};
-use release_desk_git::CloneStatus;
+use rail::{RailRenderProps, render_repo_rail};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tabs::{
-    render_action_notice, render_details_section, render_history_section, render_manage_section,
+    render_action_notice, render_details_section, render_history_section, render_inspector_tabs,
+    render_manage_section,
 };
-use types::{BadgeTone, VirtualRowData, format_age_minutes, row_activity};
+use types::{
+    ActionCb, InspectorSnapshot, InspectorTabCb, OpenInEditorCb, ProjectIdCb, RailCounts,
+    RailFilterCb, RepoActionCb, RepoHealthBucket, RepoKeyCb, StringCb, VirtualRowData,
+    classify_health_bucket, derive_rail_badge, format_age_minutes, is_stale_lock, row_activity,
+};
+
+#[derive(Clone)]
+struct RepoViewCallbacks {
+    on_check: ActionCb,
+    on_toggle_auto_fetch: ProjectIdCb,
+    on_check_selected: RepoKeyCb,
+    on_update: RepoKeyCb,
+    on_pull_all: ActionCb,
+    on_clone: RepoKeyCb,
+    on_retry_clone: RepoKeyCb,
+    on_remove_incomplete: RepoKeyCb,
+    on_clone_all: ActionCb,
+    on_select: RepoKeyCb,
+    on_open: StringCb,
+    on_toggle_commits: ActionCb,
+    on_toggle_languages: RepoKeyCb,
+    on_toggle_editor_menu: ActionCb,
+    on_select_editor: StringCb,
+    on_open_in_editor: OpenInEditorCb,
+    on_repository_action: RepoActionCb,
+}
+
+struct PreparedRepoRow {
+    row: VirtualRowData,
+    bucket: RepoHealthBucket,
+    snapshot: InspectorSnapshot,
+}
+
+#[derive(IntoElement)]
+struct RepositorySplitView {
+    project_id: u128,
+    prepared: Vec<PreparedRepoRow>,
+    counts: RailCounts,
+    selected_key: Option<RepoKey>,
+    has_search_query: bool,
+    search_input: Entity<InputState>,
+    inspect_busy: bool,
+    clone_busy: bool,
+    check_completed: usize,
+    check_total: usize,
+    visible_keys_sink: Arc<Mutex<HashSet<RepoKey>>>,
+    list_scroll: UniformListScrollHandle,
+    detail_scroll: ScrollHandle,
+    last_checked_at: Option<u64>,
+    auto_fetch_enabled: bool,
+    commits_collapsed: bool,
+    selected_editor_id: String,
+    editors: Vec<ExternalEditor>,
+    editor_menu_open: bool,
+    callbacks: RepoViewCallbacks,
+}
+
+impl RenderOnce for RepositorySplitView {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let filter_state =
+            window.use_keyed_state("repo-rail-filter", cx, |_, _| RepoRailFilter::default());
+        let tab_state =
+            window.use_keyed_state("repo-inspector-tab", cx, |_, _| RepoInspectorTab::default());
+        let rail_focus = window
+            .use_keyed_state("repo-rail-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+
+        let active_filter = *filter_state.read(cx);
+        let active_tab = *tab_state.read(cx);
+
+        let busy = self.inspect_busy || self.clone_busy;
+        let is_dark = is_dark_theme(cx.theme());
+        let divider = if is_dark {
+            white().opacity(0.065)
+        } else {
+            black().opacity(0.07)
+        };
+
+        let filtered_indices: Vec<usize> = self
+            .prepared
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| active_filter.matches(item.bucket))
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let active_filtered_pos = self
+            .selected_key
+            .as_ref()
+            .and_then(|sel| {
+                filtered_indices
+                    .iter()
+                    .position(|&i| &self.prepared[i].row.key == sel)
+            })
+            .or(if filtered_indices.is_empty() {
+                None
+            } else {
+                Some(0)
+            });
+
+        let active_snapshot = active_filtered_pos.map(|pos| {
+            let idx = filtered_indices[pos];
+            &self.prepared[idx].snapshot
+        });
+        let active_key = active_snapshot.map(|s| &s.key);
+
+        let rows: Vec<VirtualRowData> = filtered_indices
+            .iter()
+            .map(|&idx| {
+                let mut row = self.prepared[idx].row.clone();
+                row.is_active = active_key == Some(&row.key);
+                row
+            })
+            .collect();
+
+        let nav_keys: Vec<RepoKey> = rows.iter().map(|r| r.key.clone()).collect();
+        let nav_scroll = self.list_scroll.clone();
+        let nav_select = self.callbacks.on_select.clone();
+
+        let filter_state_setter = filter_state.clone();
+        let on_set_filter: RailFilterCb = Rc::new(move |next, _, cx| {
+            filter_state_setter.update(cx, |cur, cx| {
+                if *cur != next {
+                    *cur = next;
+                    cx.notify();
+                }
+            });
+        });
+
+        let tab_state_setter = tab_state.clone();
+        let on_set_tab: InspectorTabCb = Rc::new(move |next, _, cx| {
+            tab_state_setter.update(cx, |cur, cx| {
+                if *cur != next {
+                    *cur = next;
+                    cx.notify();
+                }
+            });
+        });
+
+        let rail = render_repo_rail(
+            RailRenderProps {
+                rows,
+                counts: self.counts,
+                filter: active_filter,
+                has_search_query: self.has_search_query,
+                search_input: self.search_input,
+                list_scroll: self.list_scroll,
+                visible_keys_sink: self.visible_keys_sink,
+                rail_focus: rail_focus.clone(),
+                on_select: self.callbacks.on_select.clone(),
+                on_set_filter,
+            },
+            cx,
+        );
+
+        let selected_editor = self
+            .editors
+            .iter()
+            .find(|e| e.id == self.selected_editor_id)
+            .or_else(|| self.editors.first());
+        let editor_id = selected_editor.map_or("finder", |e| e.id);
+        let editor_short = selected_editor.map_or("Editor", ExternalEditor::short_name);
+
+        let inspector = if let Some(repo) = active_snapshot {
+            let (status_label, _, _) = status_text(repo.status.as_ref());
+            let has_lock_warning = is_stale_lock(repo.status.as_ref(), &repo.stale_locks);
+
+            let header = render_inspector_header(
+                InspectorHeaderProps {
+                    repo,
+                    busy,
+                    selected_editor_id: &self.selected_editor_id,
+                    editors: &self.editors,
+                    editor_menu_open: self.editor_menu_open,
+                    on_check_selected: self.callbacks.on_check_selected.clone(),
+                    on_update: self.callbacks.on_update.clone(),
+                    on_clone: self.callbacks.on_clone.clone(),
+                    on_retry_clone: self.callbacks.on_retry_clone.clone(),
+                    on_open: self.callbacks.on_open.clone(),
+                    on_toggle_editor_menu: self.callbacks.on_toggle_editor_menu.clone(),
+                    on_select_editor: self.callbacks.on_select_editor.clone(),
+                    on_open_in_editor: self.callbacks.on_open_in_editor.clone(),
+                    on_repository_action: self.callbacks.on_repository_action.clone(),
+                },
+                cx,
+            );
+
+            let tab_bar = render_inspector_tabs(active_tab, has_lock_warning, cx, on_set_tab);
+
+            let mut body_inner = div().w_full().max_w(px(780.)).flex().flex_col().gap_3();
+            if let Some(notice) = render_action_notice(
+                repo,
+                busy,
+                editor_id,
+                editor_short,
+                cx,
+                self.callbacks.on_remove_incomplete.clone(),
+                self.callbacks.on_retry_clone.clone(),
+                self.callbacks.on_open_in_editor.clone(),
+                self.callbacks.on_repository_action.clone(),
+            ) {
+                body_inner = body_inner.child(notice);
+            }
+
+            let tab_content = match active_tab {
+                RepoInspectorTab::History => render_history_section(
+                    repo,
+                    self.commits_collapsed,
+                    cx,
+                    self.callbacks.on_toggle_commits.clone(),
+                )
+                .into_any_element(),
+                RepoInspectorTab::Details => render_details_section(
+                    repo,
+                    cx,
+                    self.callbacks.on_toggle_languages.clone(),
+                    self.callbacks.on_open_in_editor.clone(),
+                )
+                .into_any_element(),
+                RepoInspectorTab::Manage => render_manage_section(
+                    repo,
+                    busy,
+                    cx,
+                    self.callbacks.on_check_selected.clone(),
+                    self.callbacks.on_repository_action.clone(),
+                )
+                .into_any_element(),
+            };
+            body_inner = body_inner.child(tab_content);
+
+            let body_scroll = div()
+                .id("repo-inspector-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.detail_scroll)
+                .px_5()
+                .py_3p5()
+                .pb_8()
+                .child(body_inner);
+
+            let checked_label = if self.inspect_busy && self.check_total > 0 {
+                format!("Checking {}/{}…", self.check_completed, self.check_total)
+            } else if let Some(ts) = self.last_checked_at {
+                format!("Checked {}", format_age_minutes(ts))
+            } else {
+                status_label.to_string()
+            };
+
+            let footer = render_footer(
+                self.project_id,
+                self.counts,
+                busy,
+                self.auto_fetch_enabled,
+                checked_label,
+                divider,
+                cx,
+                &self.callbacks,
+            );
+
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .debug_selector(|| "repo-detail-panel".into())
+                .child(header)
+                .child(tab_bar)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(body_scroll)
+                        .vertical_scrollbar(&self.detail_scroll),
+                )
+                .child(footer)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.5))
+                .text_color(cx.theme().muted_foreground)
+                .debug_selector(|| "repo-detail-panel".into())
+                .child(
+                    if self.has_search_query || active_filter != RepoRailFilter::All {
+                        "No repositories match the current filter."
+                    } else {
+                        "Select a repository to inspect."
+                    },
+                )
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .track_focus(&rail_focus)
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if nav_keys.is_empty() {
+                    return;
+                }
+                let next_pos = match event.keystroke.key.as_str() {
+                    "down" => Some(match active_filtered_pos {
+                        Some(pos) => (pos + 1).min(nav_keys.len() - 1),
+                        None => 0,
+                    }),
+                    "up" => Some(match active_filtered_pos {
+                        Some(pos) => pos.saturating_sub(1),
+                        None => 0,
+                    }),
+                    _ => None,
+                };
+                if let Some(pos) = next_pos
+                    && Some(pos) != active_filtered_pos
+                {
+                    let key = nav_keys[pos].clone();
+                    nav_scroll.scroll_to_item(pos, ScrollStrategy::Center);
+                    nav_select(key, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(rail)
+            .child(inspector)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_footer(
+    project_id: u128,
+    counts: RailCounts,
+    busy: bool,
+    auto_fetch_enabled: bool,
+    checked_label: String,
+    divider: gpui_kit::Hsla,
+    cx: &App,
+    callbacks: &RepoViewCallbacks,
+) -> impl IntoElement {
+    let on_autofetch = callbacks.on_toggle_auto_fetch.clone();
+    let on_pull_all = callbacks.on_pull_all.clone();
+    let on_clone_all = callbacks.on_clone_all.clone();
+    let on_check = callbacks.on_check.clone();
+
+    let mut foot_right = div().flex().items_center().flex_shrink_0().gap_1p5();
+    foot_right = foot_right.child(
+        Button::new("repo-foot-autofetch")
+            .label(if auto_fetch_enabled {
+                "Auto-fetch: On"
+            } else {
+                "Auto-fetch: Off"
+            })
+            .compact()
+            .ghost()
+            .on_click(move |_, window, cx| on_autofetch(project_id, window, cx)),
+    );
+    if counts.behind > 0 {
+        foot_right = foot_right.child(
+            Button::new("repo-foot-pull-all")
+                .icon(download_icon())
+                .label(format!("Pull ({})", counts.behind))
+                .compact()
+                .outline()
+                .disabled(busy)
+                .on_click(move |_, window, cx| on_pull_all(window, cx)),
+        );
+    }
+    if counts.missing > 0 {
+        foot_right = foot_right.child(
+            Button::new("repo-foot-clone-all")
+                .label(format!("Clone ({})", counts.missing))
+                .compact()
+                .outline()
+                .disabled(busy)
+                .on_click(move |_, window, cx| on_clone_all(window, cx)),
+        );
+    }
+    foot_right = foot_right.child(
+        Button::new("repo-foot-check")
+            .icon(refresh_icon())
+            .label("Check")
+            .compact()
+            .ghost()
+            .disabled(busy)
+            .on_click(move |_, window, cx| on_check(window, cx)),
+    );
+
+    div()
+        .min_h(px(36.))
+        .px_4()
+        .py_1()
+        .border_t_1()
+        .border_color(divider)
+        .bg(cx.theme().secondary)
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap_2()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .text_size(px(10.5))
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap_2p5()
+                .truncate()
+                .child(checked_label)
+                .child("↑↓ · ⌘, · ⌘K"),
+        )
+        .child(foot_right)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_project_repository_status<
@@ -59,7 +491,7 @@ pub fn render_project_repository_status<
     FToggleLanguages: Fn(RepoKey, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
     FToggleEditorMenu: Fn(&mut T, &mut Context<T>) + Copy + 'static,
     FSelectEditor: Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
-    FOpenInEditor: Fn(std::path::PathBuf, String, &mut T, &mut Context<T>) + Copy + 'static,
+    FOpenInEditor: Fn(PathBuf, String, &mut T, &mut Context<T>) + Copy + 'static,
     FRepositoryAction: Fn(RepoKey, RepositoryAction, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
 >(
     project: &WorkspaceProject,
@@ -104,14 +536,6 @@ pub fn render_project_repository_status<
     on_open_in_editor: FOpenInEditor,
     on_repository_action: FRepositoryAction,
 ) -> impl IntoElement {
-    let busy = inspect_busy || clone_busy;
-    let is_dark = is_dark_theme(cx.theme());
-    let divider = if is_dark {
-        white().opacity(0.065)
-    } else {
-        black().opacity(0.07)
-    };
-
     let mut seen_keys = HashSet::new();
     let all_repositories: Vec<_> = project
         .sources
@@ -160,365 +584,242 @@ pub fn render_project_repository_status<
     }
 
     let query = search_input.read(cx).value().trim().to_lowercase();
-    let repositories: Vec<_> = all_repositories
-        .iter()
-        .filter(|(_, _, repo)| {
-            query.is_empty()
-                || repo.name.to_lowercase().contains(&query)
-                || repo
-                    .description
-                    .as_ref()
-                    .is_some_and(|d| d.to_lowercase().contains(&query))
-        })
-        .collect();
+    let has_search_query = !query.is_empty();
 
-    let active_key = selected
-        .filter(|key| repositories.iter().any(|(k, _, _)| k == *key))
-        .cloned()
-        .or_else(|| repositories.first().map(|(k, _, _)| k.clone()));
+    let mut counts = RailCounts {
+        total: all_repositories.len(),
+        ..Default::default()
+    };
+    let mut prepared = Vec::with_capacity(all_repositories.len());
 
-    let mut behind_count = 0usize;
-    let mut issue_count = 0usize;
-    let mut missing_count = 0usize;
-    let mut rows = Vec::with_capacity(repositories.len());
+    for (key, source, repo) in all_repositories {
+        let entry = repos.get(&key);
+        let status = entry.map(RepoStateEntry::status);
+        let pres = entry.map(RepoStateEntry::presentation);
+        let record = entry.map(RepoStateEntry::record);
+        let clone_phase = clone_states.get(&key);
+        let stale_locks = record.map(|r| r.stale_locks.as_slice()).unwrap_or(&[]);
 
-    for (key, source, repo) in &all_repositories {
-        let entry = repos.get(key);
-        let status = entry.map(|e| e.status());
-        if status.is_some_and(crate::repository_git::can_pull) {
-            behind_count += 1;
+        let bucket = classify_health_bucket(status, clone_phase, stale_locks);
+        match bucket {
+            RepoHealthBucket::Behind => counts.behind += 1,
+            RepoHealthBucket::Issue => counts.issues += 1,
+            RepoHealthBucket::Clean => counts.clean += 1,
+            RepoHealthBucket::Missing => counts.missing += 1,
+            RepoHealthBucket::Other => {}
         }
-        if let Some(st) = status {
-            match &st.state {
-                Err(_) => issue_count += 1,
-                Ok(s) => match s.status {
-                    CloneStatus::Dirty
-                    | CloneStatus::Diverged
-                    | CloneStatus::Detached
-                    | CloneStatus::Error => issue_count += 1,
-                    CloneStatus::NotCloned => missing_count += 1,
-                    _ => {}
-                },
-            }
+
+        let owner_handle = repository_owner(source, repo);
+        let matches_search = query.is_empty()
+            || repo.name.to_lowercase().contains(&query)
+            || owner_handle.to_lowercase().contains(&query)
+            || repo
+                .description
+                .as_ref()
+                .is_some_and(|d| d.to_lowercase().contains(&query));
+        if !matches_search {
+            continue;
         }
-        let _ = (source, repo);
-    }
 
-    for (key, source, repo) in &repositories {
-        let entry = repos.get(key);
-        let status = entry.map(|e| e.status());
-        let pres = entry.map(|e| e.presentation());
-        let clone_phase = clone_states.get(key);
-        let act = row_activity(activity, pending, key);
-
-        let (badge_label, badge_tone) = if let Some(a) = act {
-            (
-                match a {
-                    GitActivity::Inspecting => "Inspecting",
-                    GitActivity::Pulling => "Pulling",
-                    GitActivity::Checking => "Checking",
-                }
-                .to_string(),
-                BadgeTone::Muted,
-            )
-        } else if matches!(clone_phase, Some(RepoClonePhase::Failed(_))) {
-            ("Failed".to_string(), BadgeTone::Danger)
-        } else if let Some(st) = status {
-            match &st.state {
-                Err(_) => ("Error".to_string(), BadgeTone::Danger),
-                Ok(s) => match s.status {
-                    CloneStatus::NotCloned => ("Remote".to_string(), BadgeTone::Muted),
-                    CloneStatus::Behind if st.fetched => ("Behind".to_string(), BadgeTone::Warning),
-                    CloneStatus::Behind => ("Update".to_string(), BadgeTone::Warning),
-                    CloneStatus::Ahead => ("Ahead".to_string(), BadgeTone::Warning),
-                    CloneStatus::Dirty => ("Dirty".to_string(), BadgeTone::Warning),
-                    CloneStatus::Diverged => ("Diverged".to_string(), BadgeTone::Danger),
-                    CloneStatus::Detached => ("Detached".to_string(), BadgeTone::Warning),
-                    CloneStatus::OtherBranch => ("Branch".to_string(), BadgeTone::Muted),
-                    CloneStatus::Error => ("Lock".to_string(), BadgeTone::Danger),
-                    CloneStatus::Current if st.fetched => ("Clean".to_string(), BadgeTone::Success),
-                    CloneStatus::Current => ("Local".to_string(), BadgeTone::Muted),
-                },
-            }
-        } else {
-            ("—".to_string(), BadgeTone::Muted)
-        };
-
-        rows.push(VirtualRowData {
-            key: key.clone(),
-            name: repo.name.clone(),
-            owner_handle: repository_owner(source, repo).to_string(),
-            provider: source.provider.clone(),
-            default_branch: if repo.default_branch.is_empty() {
-                "main".to_string()
-            } else {
-                repo.default_branch.clone()
-            },
-            icon_path: pres.and_then(|p| p.icon_path.clone()),
-            version_tag: pres.and_then(|p| p.version_tag.clone()),
-            badge_label,
-            badge_tone,
-            is_active: active_key.as_ref() == Some(key),
-        });
-    }
-
-    let rail = render_repo_rail(
-        RailProps {
-            rows,
-            total_count: all_repositories.len(),
+        let act = row_activity(activity, pending, &key);
+        let ahead_count = record.and_then(|r| r.ahead_count);
+        let behind_count = record.and_then(|r| r.behind_count);
+        let (badge_label, badge_tone) = derive_rail_badge(
+            act,
+            clone_phase,
+            status,
+            ahead_count,
             behind_count,
-            issue_count,
-            search_input,
-            list_scroll,
-            visible_keys_sink,
-        },
-        cx,
-        on_select,
-    );
+            stale_locks,
+        );
 
-    let inspector = if let Some(ref sel_key) = active_key {
-        let Some((key, source, repo)) = all_repositories.iter().find(|(k, _, _)| k == sel_key)
-        else {
-            return div().into_any_element();
+        let default_branch = if repo.default_branch.is_empty() {
+            "main"
+        } else {
+            repo.default_branch.as_str()
         };
-        let entry = repos.get(key);
-        let status = entry.map(|e| e.status());
-        let pres = entry.map(|e| e.presentation());
-        let clone_phase = clone_states.get(key);
-        let act = row_activity(activity, pending, key);
-        let owner = repository_owner(source, repo).to_string();
+        let branch = record
+            .and_then(|r| r.branch.as_deref())
+            .filter(|b| !b.is_empty())
+            .unwrap_or(default_branch)
+            .to_string();
+
+        let icon_path = pres.and_then(|p| p.icon_path.clone());
+        let version_tag = pres.and_then(|p| p.version_tag.clone());
         let local_path = crate::repository_git::resolve_target_path(
             &project.directory,
             project.disk_layout,
-            &owner,
+            owner_handle,
             &repo.name,
         );
-        let present = pres.is_some_and(|p| p.present);
-        let commits = pres.map(|p| p.recent_commits.as_slice()).unwrap_or(&[]);
-        let (status_label, _, _) = status_text(status);
 
-        let header = render_inspector_header(
-            InspectorHeaderProps {
-                key: key.clone(),
-                name: repo.name.clone(),
-                owner,
-                provider: source.provider.clone(),
-                branch: if repo.default_branch.is_empty() {
-                    "main".to_string()
-                } else {
-                    repo.default_branch.clone()
-                },
-                version_tag: pres.and_then(|p| p.version_tag.clone()),
-                language: repo.primary_language.clone(),
-                is_private: repo.is_private,
-                icon_path: pres.and_then(|p| p.icon_path.as_deref()),
-                browser_url: source.repository_browser_url(repo),
-                local_path: local_path.clone(),
-                present,
-                status,
-                clone_phase,
-                activity: act,
-                busy,
-                selected_editor_id,
-                editors,
-                editor_menu_open,
-            },
-            cx,
-            on_check_selected,
-            on_update,
-            on_clone,
-            on_retry_clone,
-            on_open,
-            on_toggle_editor_menu,
-            on_select_editor,
-            on_open_in_editor,
-            on_repository_action,
-        );
-
-        let mut body_inner = div().w_full().max_w(px(780.)).flex().flex_col().gap_3();
-
-        if let Some(notice) = render_action_notice(
-            key,
-            status,
-            busy,
-            cx,
-            on_remove_incomplete,
-            on_repository_action,
-        ) {
-            body_inner = body_inner.child(notice);
-        }
-
-        body_inner = body_inner
-            .child(render_history_section(
-                commits,
-                present,
-                commits_collapsed,
-                cx,
-                on_toggle_commits,
-            ))
-            .child(render_details_section(
-                key,
-                repo.description.as_deref().unwrap_or(""),
-                local_path,
-                present,
-                repo.primary_language.as_deref(),
-                languages_expanded.contains(key),
-                language_breakdowns.get(key),
-                cx,
-                on_toggle_languages,
-                on_open_in_editor,
-            ))
-            .child(render_manage_section(
-                key,
-                present,
-                busy,
-                cx,
-                on_repository_action,
-            ));
-
-        let body_scroll = div()
-            .id("repo-inspector-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .track_scroll(detail_scroll)
-            .px_5()
-            .py_3p5()
-            .pb_8()
-            .child(body_inner);
-
-        let checked_label = if inspect_busy && check_total > 0 {
-            format!("Checking {check_completed}/{check_total}…")
-        } else if let Some(ts) = last_checked_at {
-            format!("Checked {}", format_age_minutes(ts))
-        } else {
-            status_label.to_string()
+        let row = VirtualRowData {
+            key: key.clone(),
+            name: repo.name.clone(),
+            owner_handle: owner_handle.to_string(),
+            provider: source.provider.clone(),
+            branch: branch.clone(),
+            icon_path: icon_path.clone(),
+            version_tag: version_tag.clone(),
+            badge_label,
+            badge_tone,
+            is_active: false,
         };
 
-        let mut foot_right = div().flex().items_center().gap_2();
-        let pid = project.id;
-        foot_right = foot_right.child(
-            Button::new("repo-foot-autofetch")
-                .label(if auto_fetch_enabled {
-                    "Auto-fetch: On"
-                } else {
-                    "Auto-fetch: Off"
+        let snapshot = InspectorSnapshot {
+            key: key.clone(),
+            name: repo.name.clone(),
+            owner: owner_handle.to_string(),
+            provider: source.provider.clone(),
+            branch,
+            version_tag,
+            language: repo.primary_language.clone(),
+            description: repo.description.clone().unwrap_or_default(),
+            is_private: repo.is_private,
+            icon_path,
+            browser_url: source.repository_browser_url(repo),
+            local_path,
+            present: pres.is_some_and(|p| p.present),
+            status: status.cloned(),
+            clone_phase: clone_phase.cloned(),
+            activity: act,
+            ahead_count,
+            behind_count,
+            local_sha: record.and_then(|r| r.head_sha.clone()),
+            remote_sha: record.and_then(|r| r.remote_sha.clone()),
+            stale_locks: stale_locks.to_vec(),
+            stale_index_suspected: record.is_some_and(|r| r.stale_index_suspected),
+            dirty_tracked: record.and_then(|r| r.dirty_tracked),
+            has_untracked: record.and_then(|r| r.has_untracked),
+            can_pull_clean: entry.is_some_and(RepoStateEntry::can_pull),
+            commits: pres.map(|p| p.recent_commits.clone()).unwrap_or_default(),
+            languages_expanded: languages_expanded.contains(&key),
+            language_state: language_breakdowns.get(&key).cloned(),
+            last_checked_at: record
+                .and_then(|r| {
+                    r.last_fetched_at
+                        .or(r.last_probed_at)
+                        .or(r.last_inspected_at)
                 })
-                .ghost()
-                .on_click(cx.listener(move |this, _, _, cx| on_toggle_auto_fetch(pid, this, cx))),
-        );
-        if behind_count > 0 {
-            foot_right = foot_right.child(
-                Button::new("repo-foot-pull-all")
-                    .icon(download_icon())
-                    .label(format!("Pull ({behind_count})"))
-                    .outline()
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| on_pull_all(this, window, cx)),
-                    ),
-            );
-        }
-        if missing_count > 0 {
-            foot_right = foot_right.child(
-                Button::new("repo-foot-clone-all")
-                    .label(format!("Clone ({missing_count})"))
-                    .outline()
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| on_clone_all(this, window, cx)),
-                    ),
-            );
-        }
-        foot_right = foot_right.child(
-            Button::new("repo-foot-check")
-                .icon(refresh_icon())
-                .label("Check")
-                .ghost()
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _, window, cx| on_check(this, window, cx))),
-        );
+                .or(last_checked_at),
+        };
 
-        let footer = div()
-            .h(px(30.))
-            .px_4()
-            .border_t_1()
-            .border_color(divider)
-            .bg(cx.theme().secondary)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .flex_shrink_0()
-            .text_size(px(10.5))
-            .text_color(cx.theme().muted_foreground)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .truncate()
-                    .child("↑↓ Navigate · ⌘, Settings · ⌘K Jump")
-                    .child(checked_label),
-            )
-            .child(foot_right);
+        prepared.push(PreparedRepoRow {
+            row,
+            bucket,
+            snapshot,
+        });
+    }
 
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .debug_selector(|| "repo-detail-panel".into())
-            .child(header)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(body_scroll)
-                    .vertical_scrollbar(detail_scroll),
-            )
-            .child(footer)
-            .into_any_element()
-    } else {
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(12.5))
-            .text_color(cx.theme().muted_foreground)
-            .debug_selector(|| "repo-detail-panel".into())
-            .child("Select a repository to inspect.")
-            .into_any_element()
+    let host_check = cx.entity().clone();
+    let host_af = cx.entity().clone();
+    let host_check_sel = cx.entity().clone();
+    let host_update = cx.entity().clone();
+    let host_pull_all = cx.entity().clone();
+    let host_clone = cx.entity().clone();
+    let host_retry = cx.entity().clone();
+    let host_rm_inc = cx.entity().clone();
+    let host_clone_all = cx.entity().clone();
+    let host_select = cx.entity().clone();
+    let host_open = cx.entity().clone();
+    let host_commits = cx.entity().clone();
+    let host_langs = cx.entity().clone();
+    let host_ed_menu = cx.entity().clone();
+    let host_ed_sel = cx.entity().clone();
+    let host_open_ed = cx.entity().clone();
+    let host_action = cx.entity().clone();
+
+    let callbacks = RepoViewCallbacks {
+        on_check: Rc::new(move |window, cx| {
+            host_check.update(cx, |this, cx| on_check(this, window, cx));
+        }),
+        on_toggle_auto_fetch: Rc::new(move |pid, _, cx| {
+            host_af.update(cx, |this, cx| on_toggle_auto_fetch(pid, this, cx));
+        }),
+        on_check_selected: Rc::new(move |key, window, cx| {
+            host_check_sel.update(cx, |this, cx| on_check_selected(key, this, window, cx));
+        }),
+        on_update: Rc::new(move |key, window, cx| {
+            host_update.update(cx, |this, cx| on_update(key, this, window, cx));
+        }),
+        on_pull_all: Rc::new(move |window, cx| {
+            host_pull_all.update(cx, |this, cx| on_pull_all(this, window, cx));
+        }),
+        on_clone: Rc::new(move |key, window, cx| {
+            host_clone.update(cx, |this, cx| on_clone(key, this, window, cx));
+        }),
+        on_retry_clone: Rc::new(move |key, window, cx| {
+            host_retry.update(cx, |this, cx| on_retry_clone(key, this, window, cx));
+        }),
+        on_remove_incomplete: Rc::new(move |key, window, cx| {
+            host_rm_inc.update(cx, |this, cx| on_remove_incomplete(key, this, window, cx));
+        }),
+        on_clone_all: Rc::new(move |window, cx| {
+            host_clone_all.update(cx, |this, cx| on_clone_all(this, window, cx));
+        }),
+        on_select: Rc::new(move |key, _, cx| {
+            host_select.update(cx, |this, cx| on_select(key, this, cx));
+        }),
+        on_open: Rc::new(move |url, _, cx| {
+            host_open.update(cx, |this, cx| on_open(url, this, cx));
+        }),
+        on_toggle_commits: Rc::new(move |_, cx| {
+            host_commits.update(cx, |this, cx| on_toggle_commits(this, cx));
+        }),
+        on_toggle_languages: Rc::new(move |key, window, cx| {
+            host_langs.update(cx, |this, cx| on_toggle_languages(key, this, window, cx));
+        }),
+        on_toggle_editor_menu: Rc::new(move |_, cx| {
+            host_ed_menu.update(cx, |this, cx| on_toggle_editor_menu(this, cx));
+        }),
+        on_select_editor: Rc::new(move |id, _, cx| {
+            host_ed_sel.update(cx, |this, cx| on_select_editor(id, this, cx));
+        }),
+        on_open_in_editor: Rc::new(move |path, id, _, cx| {
+            host_open_ed.update(cx, |this, cx| on_open_in_editor(path, id, this, cx));
+        }),
+        on_repository_action: Rc::new(move |key, action, window, cx| {
+            host_action.update(cx, |this, cx| {
+                on_repository_action(key, action, this, window, cx)
+            });
+        }),
     };
 
-    div()
-        .flex()
-        .size_full()
-        .min_h_0()
-        .overflow_hidden()
-        .child(rail)
-        .child(inspector)
-        .into_any_element()
+    RepositorySplitView {
+        project_id: project.id,
+        prepared,
+        counts,
+        selected_key: selected.cloned(),
+        has_search_query,
+        search_input: search_input.clone(),
+        inspect_busy,
+        clone_busy,
+        check_completed,
+        check_total,
+        visible_keys_sink: Arc::clone(visible_keys_sink),
+        list_scroll: list_scroll.clone(),
+        detail_scroll: detail_scroll.clone(),
+        last_checked_at,
+        auto_fetch_enabled,
+        commits_collapsed,
+        selected_editor_id: selected_editor_id.to_string(),
+        editors: editors.to_vec(),
+        editor_menu_open,
+        callbacks,
+    }
+    .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::types::{can_review_clone, row_activity};
+    use super::types::{
+        BadgeTone, RepoHealthBucket, build_language_bar_segments, can_review_clone,
+        classify_health_bucket, derive_rail_badge, format_ahead_behind, is_stale_lock,
+        row_activity,
+    };
     use super::*;
     use release_desk_git::{CloneState, CloneStatus, DestinationKind};
+    use release_desk_store::source_fetcher::LanguageUsage;
 
     #[test]
     fn pull_activity_is_scoped_to_pending_repositories() {
@@ -606,5 +907,84 @@ mod tests {
         assert!(!editors.is_empty());
         assert!(editors.iter().any(|e| e.id == "finder"));
         assert!(editors.iter().any(|e| e.id == "terminal"));
+    }
+
+    #[test]
+    fn editor_short_name_keeps_header_compact() {
+        let vscode = ExternalEditor {
+            id: "vscode",
+            name: "Visual Studio Code",
+            app_name: "Visual Studio Code",
+            icon_kind: EditorIconKind::VsCode,
+        };
+        let zed = ExternalEditor {
+            id: "zed",
+            name: "Zed",
+            app_name: "Zed",
+            icon_kind: EditorIconKind::Zed,
+        };
+        assert_eq!(vscode.short_name(), "VS Code");
+        assert_eq!(zed.short_name(), "Zed");
+    }
+
+    #[test]
+    fn ahead_behind_formatting_handles_all_combinations() {
+        assert_eq!(format_ahead_behind(None, None), None);
+        assert_eq!(format_ahead_behind(Some(0), Some(0)), None);
+        assert_eq!(format_ahead_behind(Some(3), Some(0)), Some("↑3".into()));
+        assert_eq!(format_ahead_behind(Some(0), Some(4)), Some("↓4".into()));
+        assert_eq!(format_ahead_behind(Some(2), Some(5)), Some("↑2 ↓5".into()));
+    }
+
+    #[test]
+    fn rail_badge_and_filter_bucket_surface_locks_and_counts() {
+        let behind = status(CloneStatus::Behind, true);
+        let locks = vec![".git/index.lock".to_string()];
+
+        assert!(is_stale_lock(Some(&behind), &locks));
+        assert_eq!(
+            classify_health_bucket(Some(&behind), None, &locks),
+            RepoHealthBucket::Issue
+        );
+        assert_eq!(
+            derive_rail_badge(None, None, Some(&behind), Some(0), Some(4), &locks),
+            ("Lock".to_string(), BadgeTone::Danger)
+        );
+        assert_eq!(
+            derive_rail_badge(None, None, Some(&behind), Some(0), Some(4), &[]),
+            ("↓4".to_string(), BadgeTone::Warning)
+        );
+        assert_eq!(
+            classify_health_bucket(Some(&behind), None, &[]),
+            RepoHealthBucket::Behind
+        );
+        assert!(RepoRailFilter::Behind.matches(RepoHealthBucket::Behind));
+        assert!(!RepoRailFilter::Clean.matches(RepoHealthBucket::Behind));
+        assert!(RepoRailFilter::Issues.matches(RepoHealthBucket::Issue));
+    }
+
+    #[test]
+    fn language_bar_segments_normalize_without_overflow() {
+        let usages = vec![
+            LanguageUsage {
+                name: "Rust".into(),
+                percentage: 90.0,
+            },
+            LanguageUsage {
+                name: "TOML".into(),
+                percentage: 5.0,
+            },
+            LanguageUsage {
+                name: "Shell".into(),
+                percentage: 5.0,
+            },
+        ];
+        let segments = build_language_bar_segments(&usages, 2);
+        let sum: f32 = segments.iter().map(|(_, r)| *r).sum();
+        assert_eq!(segments.len(), 2);
+        assert!(
+            (sum - 1.0).abs() < 1e-4,
+            "expected normalized sum 1.0, got {sum}"
+        );
     }
 }

@@ -37,6 +37,7 @@ pub struct Button {
     loading: bool,
     variant: ButtonVariant,
     is_outline: bool,
+    compact: bool,
     disabled: bool,
     debounce: Duration,
     on_click: Option<ButtonClickHandler>,
@@ -52,6 +53,7 @@ impl Button {
             loading: false,
             variant: ButtonVariant::Default,
             is_outline: false,
+            compact: false,
             disabled: false,
             debounce: Duration::from_millis(300),
             on_click: None,
@@ -71,6 +73,12 @@ impl Button {
     /// Renders a lighter transparent-rest bordered button when using the default variant.
     pub fn outline(mut self) -> Self {
         self.is_outline = true;
+        self
+    }
+
+    /// Uses the compact `.btn-sm` desktop metrics (`26px` height, `11.5px` font, `9px` x-padding).
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -165,13 +173,16 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .min_h(px(28.))
-            .min_w(px(28.))
+            .min_h(px(if self.compact { 26. } else { 28. }))
+            .min_w(px(if self.compact { 26. } else { 28. }))
             .rounded(px(metrics::RADIUS_CONTROL))
             .border_1()
             .border_color(look.border)
             .bg(look.bg)
             .shadow(look.shadows);
+        if self.compact {
+            surface = surface.h(px(26.));
+        }
 
         surface = if self.loading {
             surface.opacity(0.78).cursor_default()
@@ -191,14 +202,22 @@ impl RenderOnce for Button {
             .flex_row()
             .items_center()
             .justify_center()
-            .gap_1p5()
-            .py_1()
+            .gap(px(if self.compact { 5. } else { 6. }))
             .text_color(look.fg)
             .font_medium()
-            .text_size(px(12.))
+            .text_size(px(if self.compact { 11.5 } else { 12. }))
             .whitespace_nowrap();
+        content = if self.compact {
+            content.py_0()
+        } else {
+            content.py_1()
+        };
         content = if has_label {
-            content.px_2p5()
+            if self.compact {
+                content.px(px(9.))
+            } else {
+                content.px_2p5()
+            }
         } else {
             content.px_1p5()
         };

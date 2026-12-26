@@ -1,20 +1,266 @@
 //! Floating pull queue snackbar and queue detail dialog.
 
+use crate::components::badge::{PillVariant, status_pill, tabular_nums};
+use crate::components::icons::close_icon;
 use crate::components::motion_button::Button;
 use crate::git_update_queue::{GitUpdateJob, GitUpdateStatus};
-use gpui_kit::base::StyledExt;
-use gpui_kit::component::ActiveTheme as _;
+use crate::styles::theme::{is_dark_theme, metrics, modal_scrim_color};
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Window, black, div, px, white,
 };
+use std::sync::atomic::Ordering;
+
+/// Stage name during which a fast-forward merge is mutating the working tree.
+pub(super) const APPLYING_FAST_FORWARD: &str = "Applying fast-forward";
+
+/// Maximum characters rendered for a single error message inside queue cards.
+const MAX_ERROR_CHARS: usize = 320;
 
 pub(crate) struct GitUpdateQueueProps<'a> {
     pub queue: &'a [GitUpdateJob],
     pub open: bool,
     pub scroll_handle: &'a ScrollHandle,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct GitJobCounts {
+    pub running: usize,
+    pub queued: usize,
+    pub complete: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+}
+
+impl GitJobCounts {
+    pub(super) fn from_jobs(jobs: &[GitUpdateJob]) -> Self {
+        let mut counts = Self::default();
+        for job in jobs {
+            match &job.status {
+                GitUpdateStatus::Queued => counts.queued += 1,
+                GitUpdateStatus::Running(_) => counts.running += 1,
+                GitUpdateStatus::Complete(_) => counts.complete += 1,
+                GitUpdateStatus::Skipped(_) => counts.skipped += 1,
+                GitUpdateStatus::Failed(_) => counts.failed += 1,
+                GitUpdateStatus::Cancelled => counts.cancelled += 1,
+            }
+        }
+        counts
+    }
+
+    pub(super) fn active(self) -> usize {
+        self.running + self.queued
+    }
+
+    pub(super) fn finished(self) -> usize {
+        self.complete + self.skipped + self.failed + self.cancelled
+    }
+
+    pub(super) fn total(self) -> usize {
+        self.active() + self.finished()
+    }
+}
+
+pub(super) struct GitJobPresentation {
+    pub pill_label: &'static str,
+    pub pill_variant: PillVariant,
+    pub show_check: bool,
+    pub detail: String,
+    pub is_failed: bool,
+    pub is_spinning: bool,
+    pub is_cancelling: bool,
+    pub is_cancellable: bool,
+}
+
+pub(super) fn is_applying_fast_forward(status: &GitUpdateStatus) -> bool {
+    matches!(status, GitUpdateStatus::Running(stage) if stage == APPLYING_FAST_FORWARD)
+}
+
+pub(super) fn is_git_job_cancelling(job: &GitUpdateJob) -> bool {
+    matches!(job.status, GitUpdateStatus::Running(_))
+        && !is_applying_fast_forward(&job.status)
+        && job.cancel.load(Ordering::Acquire)
+}
+
+pub(super) fn is_git_job_cancellable(job: &GitUpdateJob) -> bool {
+    job.status.is_active() && !is_applying_fast_forward(&job.status)
+}
+
+/// Collapses excessive whitespace/newlines and caps runaway error strings for compact cards.
+pub(super) fn format_error_detail(raw: &str) -> String {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "Unknown error".to_string();
+    }
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+/// Track background with reliable contrast on both Carbon Dark and Soft Warm Stone Light.
+pub(super) fn progress_track_color(is_dark: bool) -> Hsla {
+    if is_dark {
+        white().opacity(0.10)
+    } else {
+        black().opacity(0.10)
+    }
+}
+
+fn clean_skipped_message(message: &str) -> String {
+    let trimmed = message.trim();
+    if let Some(rest) = trimmed.strip_prefix("Skipped (")
+        && let Some(inner) = rest.strip_suffix(')')
+    {
+        return inner.to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix("Skipped · ") {
+        return rest.to_string();
+    }
+    trimmed.to_string()
+}
+
+pub(super) fn classify_git_job(job: &GitUpdateJob) -> GitJobPresentation {
+    let cancelling = is_git_job_cancelling(job);
+    let cancellable = is_git_job_cancellable(job);
+    match &job.status {
+        GitUpdateStatus::Queued => GitJobPresentation {
+            pill_label: "Queued",
+            pill_variant: PillVariant::Neutral,
+            show_check: false,
+            detail: "Waiting in queue…".to_string(),
+            is_failed: false,
+            is_spinning: false,
+            is_cancelling: false,
+            is_cancellable: cancellable,
+        },
+        GitUpdateStatus::Running(_) if cancelling => GitJobPresentation {
+            pill_label: "Stopping…",
+            pill_variant: PillVariant::Neutral,
+            show_check: false,
+            detail: "Stopping after current step…".to_string(),
+            is_failed: false,
+            is_spinning: true,
+            is_cancelling: true,
+            is_cancellable: true,
+        },
+        GitUpdateStatus::Running(stage) => {
+            let detail = if stage == APPLYING_FAST_FORWARD {
+                "Applying fast-forward · finishing".to_string()
+            } else {
+                stage.clone()
+            };
+            GitJobPresentation {
+                pill_label: "Running",
+                pill_variant: PillVariant::Warning,
+                show_check: false,
+                detail,
+                is_failed: false,
+                is_spinning: true,
+                is_cancelling: false,
+                is_cancellable: cancellable,
+            }
+        }
+        GitUpdateStatus::Complete(msg) => GitJobPresentation {
+            pill_label: "Done",
+            pill_variant: PillVariant::Success,
+            show_check: true,
+            detail: msg.clone(),
+            is_failed: false,
+            is_spinning: false,
+            is_cancelling: false,
+            is_cancellable: false,
+        },
+        GitUpdateStatus::Skipped(msg) => GitJobPresentation {
+            pill_label: "Skipped",
+            pill_variant: PillVariant::Neutral,
+            show_check: false,
+            detail: clean_skipped_message(msg),
+            is_failed: false,
+            is_spinning: false,
+            is_cancelling: false,
+            is_cancellable: false,
+        },
+        GitUpdateStatus::Failed(err) => GitJobPresentation {
+            pill_label: "Failed",
+            pill_variant: PillVariant::Danger,
+            show_check: false,
+            detail: format_error_detail(err),
+            is_failed: true,
+            is_spinning: false,
+            is_cancelling: false,
+            is_cancellable: false,
+        },
+        GitUpdateStatus::Cancelled => GitJobPresentation {
+            pill_label: "Cancelled",
+            pill_variant: PillVariant::Neutral,
+            show_check: false,
+            detail: "Cancelled by user".to_string(),
+            is_failed: false,
+            is_spinning: false,
+            is_cancelling: false,
+            is_cancellable: false,
+        },
+    }
+}
+
+fn format_git_snackbar_label(counts: GitJobCounts) -> String {
+    let total = counts.total();
+    let finished = counts.finished();
+    if counts.active() > 0 {
+        let mut parts = Vec::with_capacity(3);
+        if counts.running > 0 {
+            parts.push(format!("{} running", counts.running));
+        }
+        if counts.queued > 0 {
+            parts.push(format!("{} queued", counts.queued));
+        }
+        parts.push(format!("{finished}/{total} done"));
+        format!("Git updates · {}", parts.join(" · "))
+    } else if counts.failed > 0 {
+        format!(
+            "Updates finished · {} failed · {finished}/{total}",
+            counts.failed
+        )
+    } else {
+        format!("Updates finished · {finished}/{total}")
+    }
+}
+
+fn format_git_summary(counts: GitJobCounts) -> String {
+    if counts.total() == 0 {
+        return "Queue is empty".to_string();
+    }
+    let mut parts = Vec::with_capacity(6);
+    if counts.running > 0 {
+        parts.push(format!("{} running", counts.running));
+    }
+    if counts.queued > 0 {
+        parts.push(format!("{} queued", counts.queued));
+    }
+    if counts.complete > 0 {
+        parts.push(format!("{} done", counts.complete));
+    }
+    if counts.skipped > 0 {
+        parts.push(format!("{} skipped", counts.skipped));
+    }
+    if counts.failed > 0 {
+        parts.push(format!("{} failed", counts.failed));
+    }
+    if counts.cancelled > 0 {
+        parts.push(format!("{} cancelled", counts.cancelled));
+    }
+    parts.join(" · ")
 }
 
 pub(crate) fn render<T: 'static>(
@@ -30,20 +276,23 @@ pub(crate) fn render<T: 'static>(
         open,
         scroll_handle,
     } = props;
-    let total = queue.len();
-    let finished = queue.iter().filter(|job| job.status.is_terminal()).count();
-    let active = total.saturating_sub(finished);
-    let cancellable = queue
+    let is_dark = is_dark_theme(cx.theme());
+    let divider = if is_dark {
+        white().opacity(0.08)
+    } else {
+        black().opacity(0.09)
+    };
+    let counts = GitJobCounts::from_jobs(queue);
+    let total = counts.total();
+    let finished = counts.finished();
+    let cancellable_remaining = queue
         .iter()
-        .filter(|job| {
-            job.status.is_active()
-                && !matches!(&job.status, GitUpdateStatus::Running(stage) if stage == "Applying fast-forward")
-        })
+        .filter(|job| is_git_job_cancellable(job) && !is_git_job_cancelling(job))
         .count();
     let ratio = if total == 0 {
         0.0
     } else {
-        finished as f32 / total as f32
+        (finished as f32 / total as f32).clamp(0.0, 1.0)
     };
 
     let mut root = div()
@@ -55,24 +304,31 @@ pub(crate) fn render<T: 'static>(
         .flex()
         .flex_col()
         .gap_2();
-    if total > 0 {
+    if total > 0 && !open {
+        let mut snackbar = Button::new("git-update-queue-snackbar")
+            .label(format_git_snackbar_label(counts))
+            .compact();
+        snackbar = if counts.active() > 0 {
+            snackbar.primary()
+        } else {
+            snackbar.outline()
+        };
         root = root.child(
-            Button::new("git-update-queue-snackbar")
-                .label(if active > 0 {
-                    format!("Updating {active} repositories · {finished}/{total} complete")
-                } else {
-                    format!("Repository updates finished · {finished}/{total}")
-                })
-                .primary()
-                .on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx))),
+            div()
+                .font_features(tabular_nums())
+                .shadow_md()
+                .rounded(px(metrics::RADIUS_CONTROL))
+                .child(snackbar.on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx)))),
         );
     }
 
     if open {
         let viewport = window.viewport_size();
         let max_dialog_h = (viewport.height - px(32.)).min(px(560.)).max(px(220.));
-        let reserved_chrome = px(185.);
+        // Header (40px) + summary/progress block (~56px) + viewport padding/slack.
+        let reserved_chrome = px(152.);
         let available_list_h = (max_dialog_h - reserved_chrome).max(px(80.));
+
         let mut rows = div()
             .id("git-update-queue-rows")
             .w_full()
@@ -83,77 +339,168 @@ pub(crate) fn render<T: 'static>(
             .pb_2()
             .overflow_y_scroll()
             .track_scroll(scroll_handle);
-        for job in queue {
-            let key = job.key.clone();
-            let state = match &job.status {
-                GitUpdateStatus::Queued => "Waiting".to_string(),
-                GitUpdateStatus::Running(stage) => stage.clone(),
-                GitUpdateStatus::Complete(message) => message.clone(),
-                GitUpdateStatus::Skipped(message) => format!("Skipped · {message}"),
-                GitUpdateStatus::Failed(error) => format!("Failed · {error}"),
-                GitUpdateStatus::Cancelled => "Cancelled".to_string(),
-            };
-            let mut row = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .p_3()
-                .child(
+
+        if queue.is_empty() {
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .py_8()
+                    .px_4()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_medium()
+                            .text_color(cx.theme().foreground)
+                            .child("No repository updates"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Queued and completed pulls appear here."),
+                    ),
+            );
+        } else {
+            for job in queue {
+                let key = job.key.clone();
+                let info = classify_git_job(job);
+                let mut detail_row = div().w_full().min_w_0().flex().items_center().gap_1p5();
+                if info.is_spinning {
+                    detail_row = detail_row
+                        .child(Spinner::new().xsmall().color(cx.theme().muted_foreground));
+                }
+                detail_row = detail_row.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            div()
-                                .font_medium()
-                                .text_size(px(13.))
-                                .child(job.repository.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(state),
-                        ),
+                        .text_size(px(11.))
+                        .text_color(if info.is_failed {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(info.detail),
                 );
-            let cancellable = job.status.is_active()
-                && !matches!(&job.status, GitUpdateStatus::Running(stage) if stage == "Applying fast-forward");
-            if cancellable {
-                row = row.child(
-                    Button::new(format!("cancel-git-update-{}", job.key))
-                        .label("Cancel")
-                        .outline()
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| on_cancel(key.clone(), this, cx)),
-                        ),
-                );
+
+                let row = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .rounded(px(metrics::RADIUS_CARD))
+                    .border_1()
+                    .border_color(if info.is_failed {
+                        cx.theme().danger.opacity(0.32)
+                    } else {
+                        cx.theme().border
+                    })
+                    .bg(cx.theme().background)
+                    .px_3()
+                    .py_2p5()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_semibold()
+                                    .text_size(px(12.5))
+                                    .text_color(cx.theme().foreground)
+                                    .truncate()
+                                    .child(job.repository.clone()),
+                            )
+                            .child(if info.is_cancellable {
+                                Button::new(format!("cancel-git-update-{}", job.key))
+                                    .label(if info.is_cancelling {
+                                        "Stopping…"
+                                    } else {
+                                        "Cancel"
+                                    })
+                                    .compact()
+                                    .outline()
+                                    .disabled(info.is_cancelling)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        on_cancel(key.clone(), this, cx)
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                status_pill(
+                                    info.pill_label,
+                                    info.pill_variant,
+                                    info.show_check,
+                                    cx.theme(),
+                                )
+                                .into_any_element()
+                            }),
+                    )
+                    .child(detail_row);
+                rows = rows.child(row);
             }
-            rows = rows.child(row);
         }
 
-        let mut actions = div().flex().items_center().justify_between().gap_3();
-        actions = actions.child(
-            div()
-                .text_size(px(12.))
-                .text_color(cx.theme().muted_foreground)
-                .child(if active == 0 {
-                    format!("{finished} of {total} jobs finished")
-                } else {
-                    format!("Updating {active} repositories · {finished}/{total} finished")
-                }),
-        );
-        if cancellable > 0 {
-            actions = actions.child(
+        let mut summary_row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(11.5))
+                    .font_features(tabular_nums())
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(format_git_summary(counts)),
+            );
+        if cancellable_remaining > 0 {
+            summary_row = summary_row.child(
                 Button::new("cancel-all-git-updates")
                     .label("Cancel remaining")
+                    .compact()
                     .outline()
                     .on_click(cx.listener(move |this, _, _, cx| on_cancel_all(this, cx))),
+            );
+        }
+
+        let mut dialog_body = div()
+            .px_4()
+            .pt_3()
+            .pb_2()
+            .border_b_1()
+            .border_color(divider)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(summary_row);
+        if total > 0 {
+            dialog_body = dialog_body.child(
+                div()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(progress_track_color(is_dark))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(cx.theme().primary)
+                            .w(gpui_kit::relative(ratio)),
+                    ),
             );
         }
 
@@ -165,7 +512,7 @@ pub(crate) fn render<T: 'static>(
                 .absolute()
                 .inset_0()
                 .p_4()
-                .bg(cx.theme().background.opacity(0.55))
+                .bg(modal_scrim_color(is_dark))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -180,18 +527,16 @@ pub(crate) fn render<T: 'static>(
                         .debug_selector(|| "git-update-queue-dialog".into())
                         .occlude()
                         .w_full()
-                        .max_w(px(560.))
+                        .max_w(px(520.))
                         .max_h(max_dialog_h)
                         .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        .rounded_2xl()
+                        .rounded(px(metrics::RADIUS_MODAL))
                         .border_1()
                         .border_color(cx.theme().border)
-                        .bg(cx.theme().background)
+                        .bg(cx.theme().secondary)
                         .shadow_lg()
-                        .p_5()
                         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation()
                         })
@@ -199,45 +544,65 @@ pub(crate) fn render<T: 'static>(
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
+                                .h(px(40.))
+                                .px_4()
+                                .border_b_1()
+                                .border_color(divider)
+                                .bg(cx.theme().muted)
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
                                 .child(
                                     div()
-                                        .text_size(px(17.))
-                                        .font_bold()
-                                        .child("Repository update queue"),
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_semibold()
+                                                .text_color(cx.theme().foreground)
+                                                .child("Repository update queue"),
+                                        )
+                                        .when_some(
+                                            (total > 0).then(|| {
+                                                format!(
+                                                    "{total} {}",
+                                                    if total == 1 { "repo" } else { "repos" }
+                                                )
+                                            }),
+                                            |el, count_label| {
+                                                el.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .font_features(tabular_nums())
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(count_label),
+                                                )
+                                            },
+                                        ),
                                 )
                                 .child(
                                     Button::new("close-git-update-queue")
-                                        .label("Close")
+                                        .icon(close_icon().w(px(12.)).h(px(12.)))
+                                        .compact()
                                         .ghost()
+                                        .tooltip("Close queue")
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| on_toggle(this, cx)),
                                         ),
                                 ),
                         )
-                        .child(actions)
-                        .child(
-                            div()
-                                .h(px(5.))
-                                .w_full()
-                                .rounded_full()
-                                .bg(cx.theme().secondary.opacity(0.45))
-                                .child(
-                                    div()
-                                        .h(px(5.))
-                                        .rounded_full()
-                                        .bg(cx.theme().primary)
-                                        .w(gpui_kit::relative(ratio)),
-                                ),
-                        )
+                        .child(dialog_body)
                         .child(
                             div()
                                 .relative()
                                 .w_full()
                                 .min_h(px(64.))
                                 .max_h(available_list_h)
+                                .p_3()
                                 .flex()
                                 .flex_col()
                                 .min_h_0()
@@ -249,4 +614,86 @@ pub(crate) fn render<T: 'static>(
         );
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    fn make_job(key: &str, status: GitUpdateStatus, cancelled_flag: bool) -> GitUpdateJob {
+        GitUpdateJob {
+            key: key.to_string(),
+            repository: format!("repo-{key}"),
+            status,
+            cancel: Arc::new(AtomicBool::new(cancelled_flag)),
+        }
+    }
+
+    #[test]
+    fn counts_and_labels_reflect_mixed_states_honestly() {
+        let empty = GitJobCounts::default();
+        assert_eq!(format_git_summary(empty), "Queue is empty");
+
+        let mixed = vec![
+            make_job("1", GitUpdateStatus::Running("Fetching".into()), false),
+            make_job("2", GitUpdateStatus::Queued, false),
+            make_job("3", GitUpdateStatus::Complete("Updated".into()), false),
+            make_job("4", GitUpdateStatus::Failed("locked".into()), false),
+        ];
+        let counts = GitJobCounts::from_jobs(&mixed);
+        assert_eq!(counts.active(), 2);
+        assert_eq!(counts.finished(), 2);
+        assert_eq!(
+            format_git_snackbar_label(counts),
+            "Git updates · 1 running · 1 queued · 2/4 done"
+        );
+        assert_eq!(
+            format_git_summary(counts),
+            "1 running · 1 queued · 1 done · 1 failed"
+        );
+
+        let done_with_failure = GitJobCounts {
+            complete: 2,
+            failed: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_git_snackbar_label(done_with_failure),
+            "Updates finished · 1 failed · 3/3"
+        );
+    }
+
+    #[test]
+    fn classify_handles_cancelling_fast_forward_skipped_and_long_errors() {
+        let stopping = make_job("1", GitUpdateStatus::Running("Fetching".into()), true);
+        let stopping_ui = classify_git_job(&stopping);
+        assert_eq!(stopping_ui.pill_label, "Stopping…");
+        assert!(stopping_ui.is_cancelling);
+        assert!(stopping_ui.is_spinning);
+
+        let ff = make_job(
+            "2",
+            GitUpdateStatus::Running(APPLYING_FAST_FORWARD.into()),
+            true,
+        );
+        let ff_ui = classify_git_job(&ff);
+        assert_eq!(ff_ui.pill_label, "Running");
+        assert!(!ff_ui.is_cancellable);
+        assert!(!ff_ui.is_cancelling);
+
+        let skipped = make_job(
+            "3",
+            GitUpdateStatus::Skipped("Skipped (Dirty)".into()),
+            false,
+        );
+        assert_eq!(classify_git_job(&skipped).detail, "Dirty");
+
+        let huge_error = format!("err:\n\t{}\n", "x".repeat(400));
+        let formatted = format_error_detail(&huge_error);
+        assert!(formatted.ends_with('…'));
+        assert!(!formatted.contains('\n'));
+        assert!(formatted.chars().count() <= MAX_ERROR_CHARS + 1);
+        assert_eq!(format_error_detail("   \n  "), "Unknown error");
+    }
 }

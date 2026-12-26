@@ -726,7 +726,7 @@ impl Default for GitClient {
 impl GitClient {
     pub fn new() -> Self {
         Self {
-            executable: "git".into(),
+            executable: default_git_executable(),
             credential: None,
             token: None,
             codecommit_credentials: false,
@@ -1450,14 +1450,10 @@ impl GitClient {
     }
 
     fn effective_limits(&self, operation: &str) -> (Option<Duration>, Option<Duration>) {
-        let is_network = matches!(
-            operation,
-            "clone" | "fetch" | "fetch origin" | "verify remote origin" | "query remote branch"
-        );
         if let Some(custom) = self.timeout {
             return (Some(custom), self.stall_timeout);
         }
-        if is_network {
+        if is_network_operation(operation) {
             (
                 Some(DEFAULT_NETWORK_MAX_TIMEOUT),
                 Some(self.stall_timeout.unwrap_or(DEFAULT_NETWORK_STALL_TIMEOUT)),
@@ -1489,7 +1485,7 @@ impl GitClient {
         let last_activity_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         perf::record_spawn();
         let mut child = self
-            .command(None, args)?
+            .command(None, "clone", args)?
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -1638,7 +1634,7 @@ impl GitClient {
         self.run_cancellable(
             Some(path),
             "fetch",
-            ["fetch", "--prune", "origin"],
+            ["fetch", "--prune", "--progress", "origin"],
             cancelled,
         )?;
         progress("Comparing revisions");
@@ -1710,7 +1706,13 @@ impl GitClient {
                     self.run(
                         Some(path),
                         "fast-forward",
-                        ["merge", "--ff-only", "--", remote_ref.as_str()],
+                        [
+                            "merge",
+                            "--ff-only",
+                            "--no-progress",
+                            "--",
+                            remote_ref.as_str(),
+                        ],
                     )?,
                 )?;
                 Ok(SyncOutcome::FastForwarded { from, to })
@@ -1826,7 +1828,13 @@ impl GitClient {
                 let output = self.run(
                     Some(path),
                     "fast-forward",
-                    ["merge", "--ff-only", "--", remote_ref.as_str()],
+                    [
+                        "merge",
+                        "--ff-only",
+                        "--no-progress",
+                        "--",
+                        remote_ref.as_str(),
+                    ],
                 )?;
                 success("fast-forward", output)?;
                 Ok(SyncOutcome::FastForwarded { from, to })
@@ -1933,7 +1941,7 @@ impl GitClient {
         let last_activity_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         perf::record_spawn();
         let mut child = self
-            .command(path, args)?
+            .command(path, operation, args)?
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -2018,7 +2026,12 @@ impl GitClient {
         }
     }
 
-    fn command<I, S>(&self, path: Option<&Path>, args: I) -> Result<Command, GitError>
+    fn command<I, S>(
+        &self,
+        path: Option<&Path>,
+        operation: &str,
+        args: I,
+    ) -> Result<Command, GitError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -2033,92 +2046,105 @@ impl GitClient {
             use std::os::unix::process::CommandExt as _;
             command.process_group(0);
         }
-        if let Some(credential) = &self.credential {
-            let helper = format!(
-                "!{} --git-credential-helper",
-                shell_quote(
-                    credential
-                        .helper_executable
-                        .to_str()
-                        .ok_or(GitError::InvalidInput("invalid helper path"))?
-                )
-            );
-            command
-                .args([
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    &format!("credential.helper={helper}"),
-                    "-c",
-                    "credential.useHttpPath=true",
-                    "-c",
-                    "http.followRedirects=false",
-                    "-c",
-                    "http.extraHeader=",
-                    "-c",
-                    "credential.interactive=never",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .env("REPO_MANAGER_CREDENTIAL_REF", &credential.credential_ref)
-                .env("REPO_MANAGER_CREDENTIAL_HOST", &credential.host)
-                .env("REPO_MANAGER_CREDENTIAL_PATH", &credential.path)
-                .env("REPO_MANAGER_CREDENTIAL_USERNAME", &credential.username)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env_remove("GIT_CONFIG_COUNT")
-                .env("GIT_ASKPASS", "")
-                .env("SSH_ASKPASS", "");
-            for key in [
-                "GIT_TRACE",
-                "GIT_TRACE_CURL",
-                "GIT_TRACE_CURL_NO_DATA",
-                "GIT_TRACE_PACKET",
-                "GIT_TRACE2",
-                "GIT_TRACE2_EVENT",
-                "GIT_TRACE2_PERF",
-            ] {
-                command.env_remove(key);
+        // Only attach credential helpers and isolated Git config to network operations.
+        // Local commands (merge --ff-only, switch, status, rev-parse, etc.) must keep normal
+        // user/system Git config (e.g. LFS filters, core.precomposeunicode) and never receive
+        // credential environment variables.
+        if is_network_operation(operation) {
+            if let Some(credential) = &self.credential {
+                let helper = format!(
+                    "!{} --git-credential-helper",
+                    shell_quote(
+                        credential
+                            .helper_executable
+                            .to_str()
+                            .ok_or(GitError::InvalidInput("invalid helper path"))?
+                    )
+                );
+                command
+                    .args([
+                        "-c",
+                        "credential.helper=",
+                        "-c",
+                        &format!("credential.helper={helper}"),
+                        "-c",
+                        "credential.useHttpPath=true",
+                        "-c",
+                        "http.followRedirects=false",
+                        "-c",
+                        "http.extraHeader=",
+                        "-c",
+                        "credential.interactive=never",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                    ])
+                    .env("REPO_MANAGER_CREDENTIAL_REF", &credential.credential_ref)
+                    .env("REPO_MANAGER_CREDENTIAL_HOST", &credential.host)
+                    .env("REPO_MANAGER_CREDENTIAL_PATH", &credential.path)
+                    .env("REPO_MANAGER_CREDENTIAL_USERNAME", &credential.username)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env_remove("GIT_CONFIG_COUNT")
+                    .env("GIT_ASKPASS", "")
+                    .env("SSH_ASKPASS", "");
+                for key in [
+                    "GIT_TRACE",
+                    "GIT_TRACE_CURL",
+                    "GIT_TRACE_CURL_NO_DATA",
+                    "GIT_TRACE_PACKET",
+                    "GIT_TRACE2",
+                    "GIT_TRACE2_EVENT",
+                    "GIT_TRACE2_PERF",
+                ] {
+                    command.env_remove(key);
+                }
+            } else if self.credential_manager {
+                command
+                    .args([
+                        "-c",
+                        "credential.helper=",
+                        "-c",
+                        "credential.helper=!git-credential-manager",
+                        "-c",
+                        "credential.useHttpPath=true",
+                        "-c",
+                        "http.followRedirects=false",
+                        "-c",
+                        "http.extraHeader=",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                    ])
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            } else if self.codecommit_credentials {
+                command
+                    .args([
+                        "-c",
+                        "credential.helper=",
+                        "-c",
+                        "credential.helper=!aws codecommit credential-helper $@",
+                        "-c",
+                        "credential.useHttpPath=true",
+                        "-c",
+                        "credential.interactive=never",
+                        "-c",
+                        "http.followRedirects=false",
+                    ])
+                    .env("GIT_TERMINAL_PROMPT", "0");
+            } else if let Some(token) = &self.token {
+                let b64 = to_base64(format!("x-access-token:{token}").as_bytes());
+                let header = format!("http.extraHeader=Authorization: Basic {b64}");
+                command
+                    .args(["-c", "credential.interactive=never", "-c", &header])
+                    .env("GIT_TERMINAL_PROMPT", "0");
             }
-        } else if self.credential_manager {
-            command
-                .args([
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "credential.helper=!git-credential-manager",
-                    "-c",
-                    "credential.useHttpPath=true",
-                    "-c",
-                    "http.followRedirects=false",
-                    "-c",
-                    "http.extraHeader=",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        } else if self.codecommit_credentials {
-            command
-                .args([
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "credential.helper=!aws codecommit credential-helper $@",
-                    "-c",
-                    "credential.useHttpPath=true",
-                    "-c",
-                    "credential.interactive=never",
-                    "-c",
-                    "http.followRedirects=false",
-                ])
-                .env("GIT_TERMINAL_PROMPT", "0");
-        } else if let Some(token) = &self.token {
-            let b64 = to_base64(format!("x-access-token:{token}").as_bytes());
-            let header = format!("http.extraHeader=Authorization: Basic {b64}");
-            command
-                .args(["-c", "credential.interactive=never", "-c", &header])
-                .env("GIT_TERMINAL_PROMPT", "0");
+        }
+        // macOS apps launched from Finder/Dock often omit LANG/LC_CTYPE, falling back to C locale.
+        if std::env::var_os("LC_ALL").is_none()
+            && std::env::var_os("LC_CTYPE").is_none()
+            && std::env::var_os("LANG").is_none()
+        {
+            command.env("LC_CTYPE", "UTF-8");
         }
         command
             .args(args)
@@ -2129,6 +2155,26 @@ impl GitClient {
         }
         Ok(command)
     }
+}
+
+fn is_network_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "clone" | "fetch" | "fetch origin" | "verify remote origin" | "query remote branch"
+    )
+}
+
+/// Prefer a user-installed Git binary on macOS when launched from Finder/Dock with a minimal PATH.
+fn default_git_executable() -> std::ffi::OsString {
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {
+            if Path::new(candidate).is_file() {
+                return candidate.into();
+            }
+        }
+    }
+    "git".into()
 }
 
 /// Platform abstraction to run background git subprocesses at throttled I/O priority.
@@ -2248,12 +2294,35 @@ fn paths_match(root: &str, requested: &Path) -> bool {
     root == requested
 }
 
+fn is_git_progress_line(line: &str) -> bool {
+    const PROGRESS_PREFIXES: &[&str] = &[
+        "Updating files:",
+        "Receiving objects:",
+        "Resolving deltas:",
+        "Counting objects:",
+        "Compressing objects:",
+        "Checking out files:",
+        "Filtering content:",
+    ];
+    PROGRESS_PREFIXES
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+}
+
 fn command_error(operation: &'static str, output: &Output) -> GitError {
     let stderr_text = String::from_utf8_lossy(&output.stderr);
-    let raw_line = stderr_text
-        .lines()
+    let meaningful: Vec<&str> = stderr_text
+        .split(['\n', '\r'])
         .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("hint:"))
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with("hint:") && !is_git_progress_line(line)
+        })
+        .collect();
+    let raw_line = meaningful
+        .iter()
+        .copied()
+        .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+        .or_else(|| meaningful.last().copied())
         .map(|line| {
             line.strip_prefix("fatal:")
                 .or_else(|| line.strip_prefix("error:"))
@@ -2264,12 +2333,13 @@ fn command_error(operation: &'static str, output: &Output) -> GitError {
     let detail = if raw_line.is_empty() {
         None
     } else {
-        let mut sanitized = redact_url_credentials(raw_line);
-        if sanitized.len() > 220 {
-            sanitized.truncate(220);
-            sanitized.push('…');
+        let sanitized = redact_url_credentials(raw_line);
+        let mut chars = sanitized.chars();
+        let mut truncated: String = chars.by_ref().take(220).collect();
+        if chars.next().is_some() {
+            truncated.push('…');
         }
-        Some(sanitized)
+        Some(truncated)
     };
     GitError::Command {
         operation,
@@ -3604,5 +3674,85 @@ mod tests {
         assert!(msg.contains("12 modified/deleted tracked files"), "{msg}");
         assert!(msg.contains("file_0.rs"), "{msg}");
         assert!(msg.contains("ORIG_HEAD"), "{msg}");
+    }
+
+    #[test]
+    fn command_error_skips_cr_progress_and_truncates_utf8_safely() {
+        let progress_stderr = b"Updating files: 20% (126/602)\rUpdating files: 21% (127/602)\r\nerror: unable to unlink old 'Cargo.lock': Illegal byte sequence\nfatal: Could not reset index file to revision 'HEAD'.\n";
+        let output = Output {
+            status: Command::new("/usr/bin/false").status().unwrap(),
+            stdout: Vec::new(),
+            stderr: progress_stderr.to_vec(),
+        };
+        let err = command_error("fast-forward", &output).to_string();
+        assert!(
+            !err.contains("Updating files:"),
+            "progress line leaked into error: {err}"
+        );
+        assert!(
+            err.contains("unable to unlink old 'Cargo.lock': Illegal byte sequence"),
+            "missing real error detail: {err}"
+        );
+
+        let multibyte = format!("fatal: {}", "é".repeat(250));
+        let utf8_output = Output {
+            status: Command::new("/usr/bin/false").status().unwrap(),
+            stdout: Vec::new(),
+            stderr: multibyte.into_bytes(),
+        };
+        let utf8_err = command_error("fetch", &utf8_output).to_string();
+        assert!(utf8_err.ends_with('…'), "expected ellipsis: {utf8_err}");
+    }
+
+    #[test]
+    fn credential_and_config_isolation_only_apply_to_network_operations() {
+        let executable = std::env::current_exe().expect("test executable");
+        let cred = GitCredentialContext::new(
+            executable,
+            "saved-account".into(),
+            "https://github.com/owner/repo.git",
+        )
+        .expect("valid credential");
+        let client = GitClient::new().with_credential(cred);
+
+        let env_map = |cmd: &Command| {
+            cmd.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|val| val.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+
+        let local_cmd = client
+            .command(None, "fast-forward", ["merge", "--ff-only"])
+            .expect("local command");
+        let local_envs = env_map(&local_cmd);
+        assert!(!local_envs.contains_key("GIT_CONFIG_NOSYSTEM"));
+        assert!(!local_envs.contains_key("GIT_CONFIG_GLOBAL"));
+        assert!(!local_envs.contains_key("REPO_MANAGER_CREDENTIAL_REF"));
+
+        let net_cmd = client
+            .command(None, "fetch", ["fetch", "--prune", "--progress", "origin"])
+            .expect("network command");
+        let net_envs = env_map(&net_cmd);
+        assert_eq!(
+            net_envs
+                .get("GIT_CONFIG_NOSYSTEM")
+                .and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            net_envs.get("GIT_CONFIG_GLOBAL").and_then(|v| v.as_deref()),
+            Some("/dev/null")
+        );
+        assert_eq!(
+            net_envs
+                .get("REPO_MANAGER_CREDENTIAL_REF")
+                .and_then(|v| v.as_deref()),
+            Some("saved-account")
+        );
     }
 }

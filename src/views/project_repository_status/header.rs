@@ -1,187 +1,203 @@
 //! Compact Fork/Tower inspector header with smart contextual primary CTA & editor picker.
 
-use super::types::{ExternalEditor, RepositoryAction, editor_icon};
+use super::types::{
+    ActionCb, ExternalEditor, InspectorSnapshot, OpenInEditorCb, RepoActionCb, RepoKeyCb,
+    RepositoryAction, StringCb, editor_icon, format_ahead_behind, is_stale_lock,
+};
 use crate::components::avatar::repo_icon_with_provider;
 use crate::components::icons::{
-    check_icon, chevron_down_icon, download_icon, external_link_icon, refresh_icon,
+    branch_icon, check_icon, chevron_down_icon, download_icon, external_link_icon, refresh_icon,
 };
 use crate::components::motion_button::Button;
 use crate::controllers::git_controller::GitActivity;
 use crate::controllers::job_registry::RepoClonePhase;
-use crate::repository_git::RepositoryStatus;
 use crate::styles::theme::is_dark_theme;
-use crate::workspace_sources::RepoKey;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, black, deferred, div, px, white,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, black, deferred, div, px, transparent_black, white,
 };
 use release_desk_git::CloneStatus;
-use std::path::PathBuf;
 
 pub(super) struct InspectorHeaderProps<'a> {
-    pub key: RepoKey,
-    pub name: String,
-    pub owner: String,
-    pub provider: String,
-    pub branch: String,
-    pub version_tag: Option<String>,
-    pub language: Option<String>,
-    pub is_private: bool,
-    pub icon_path: Option<&'a std::path::Path>,
-    pub browser_url: Option<String>,
-    pub local_path: PathBuf,
-    pub present: bool,
-    pub status: Option<&'a RepositoryStatus>,
-    pub clone_phase: Option<&'a RepoClonePhase>,
-    pub activity: Option<GitActivity>,
+    pub repo: &'a InspectorSnapshot,
     pub busy: bool,
     pub selected_editor_id: &'a str,
     pub editors: &'a [ExternalEditor],
     pub editor_menu_open: bool,
+    pub on_check_selected: RepoKeyCb,
+    pub on_update: RepoKeyCb,
+    pub on_clone: RepoKeyCb,
+    pub on_retry_clone: RepoKeyCb,
+    pub on_open: StringCb,
+    pub on_toggle_editor_menu: ActionCb,
+    pub on_select_editor: StringCb,
+    pub on_open_in_editor: OpenInEditorCb,
+    pub on_repository_action: RepoActionCb,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_inspector_header<
-    T: 'static,
-    FCheckSelected: Fn(RepoKey, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
-    FUpdate: Fn(RepoKey, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
-    FClone: Fn(RepoKey, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
-    FRetryClone: Fn(RepoKey, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
-    FOpen: Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
-    FToggleEditorMenu: Fn(&mut T, &mut Context<T>) + Copy + 'static,
-    FSelectEditor: Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
-    FOpenInEditor: Fn(PathBuf, String, &mut T, &mut Context<T>) + Copy + 'static,
-    FRepositoryAction: Fn(RepoKey, RepositoryAction, &mut T, &mut Window, &mut Context<T>) + Copy + 'static,
->(
+pub(super) fn render_inspector_header(
     props: InspectorHeaderProps<'_>,
-    cx: &Context<T>,
-    on_check_selected: FCheckSelected,
-    on_update: FUpdate,
-    on_clone: FClone,
-    on_retry_clone: FRetryClone,
-    on_open: FOpen,
-    on_toggle_editor_menu: FToggleEditorMenu,
-    on_select_editor: FSelectEditor,
-    on_open_in_editor: FOpenInEditor,
-    on_repository_action: FRepositoryAction,
+    cx: &App,
 ) -> impl IntoElement {
+    let repo = props.repo;
     let is_dark = is_dark_theme(cx.theme());
     let divider = if is_dark {
         white().opacity(0.065)
     } else {
         black().opacity(0.07)
     };
+    let hover_bg = if is_dark {
+        white().opacity(0.06)
+    } else {
+        black().opacity(0.05)
+    };
 
-    let can_pull = props.status.is_some_and(crate::repository_git::can_pull);
-    let is_missing = props
+    let is_locked = is_stale_lock(repo.status.as_ref(), &repo.stale_locks);
+    let is_missing = repo
         .status
+        .as_ref()
         .and_then(|s| s.state.as_ref().ok())
         .is_some_and(|st| st.status == CloneStatus::NotCloned);
-    let is_failed_clone = matches!(props.clone_phase, Some(RepoClonePhase::Failed(_)));
+    let is_failed_clone = matches!(repo.clone_phase, Some(RepoClonePhase::Failed(_)));
 
     let selected_editor = props
         .editors
         .iter()
         .find(|e| e.id == props.selected_editor_id)
         .or_else(|| props.editors.first());
-    let editor_name = selected_editor.map_or("Editor", |e| e.name);
+    let editor_short = selected_editor.map_or("Editor", ExternalEditor::short_name);
     let editor_id = selected_editor.map_or("finder", |e| e.id).to_string();
 
+    let primary_is_open = repo.activity.is_none()
+        && !is_failed_clone
+        && !is_locked
+        && !repo.can_pull_clean
+        && !is_missing
+        && repo.present;
+
     // Smart contextual primary CTA right beside title
-    let primary_cta = if props.activity.is_some() {
+    let primary_cta = if repo.activity.is_some() {
         Button::new("repo-smart-cta-busy")
-            .label(match props.activity {
+            .label(match repo.activity {
                 Some(GitActivity::Inspecting) => "Inspecting…",
                 Some(GitActivity::Pulling) => "Pulling…",
                 Some(GitActivity::Checking) => "Checking…",
                 None => "Working…",
             })
+            .compact()
             .primary()
             .disabled(true)
             .into_any_element()
     } else if is_failed_clone {
-        let key = props.key.clone();
+        let key = repo.key.clone();
+        let on_retry = props.on_retry_clone.clone();
         Button::new("repo-smart-cta-retry")
             .icon(refresh_icon())
             .label("Retry clone")
+            .compact()
             .primary()
             .disabled(props.busy)
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    on_retry_clone(key.clone(), this, window, cx)
-                }),
-            )
+            .on_click(move |_, window, cx| on_retry(key.clone(), window, cx))
             .into_any_element()
-    } else if can_pull {
-        let key = props.key.clone();
+    } else if is_locked {
+        let key = repo.key.clone();
+        let on_action = props.on_repository_action.clone();
+        Button::new("repo-smart-cta-unlock")
+            .label("Remove lock…")
+            .compact()
+            .danger()
+            .disabled(props.busy)
+            .on_click(move |_, window, cx| {
+                on_action(key.clone(), RepositoryAction::RemoveStaleLocks, window, cx)
+            })
+            .into_any_element()
+    } else if repo.can_pull_clean {
+        let key = repo.key.clone();
+        let on_update = props.on_update.clone();
+        let pull_label = repo
+            .behind_count
+            .filter(|&n| n > 0)
+            .map_or_else(|| "Pull updates".to_string(), |n| format!("Pull (↓{n})"));
         Button::new("repo-smart-cta-pull")
             .icon(download_icon())
-            .label("Pull updates")
+            .label(pull_label)
+            .compact()
             .primary()
             .disabled(props.busy)
-            .on_click(
-                cx.listener(move |this, _, window, cx| on_update(key.clone(), this, window, cx)),
-            )
+            .on_click(move |_, window, cx| on_update(key.clone(), window, cx))
             .into_any_element()
-    } else if is_missing || !props.present {
-        let key = props.key.clone();
+    } else if is_missing || !repo.present {
+        let key = repo.key.clone();
+        let on_clone = props.on_clone.clone();
         Button::new("repo-smart-cta-clone")
             .icon(download_icon())
             .label("Clone")
+            .compact()
             .primary()
             .disabled(props.busy)
-            .on_click(
-                cx.listener(move |this, _, window, cx| on_clone(key.clone(), this, window, cx)),
-            )
+            .on_click(move |_, window, cx| on_clone(key.clone(), window, cx))
             .into_any_element()
     } else {
-        let open_path = props.local_path.clone();
+        let open_path = repo.local_path.clone();
         let open_editor_id = editor_id.clone();
+        let on_open_ed = props.on_open_in_editor.clone();
         Button::new("repo-smart-cta-open")
-            .label(format!("Open in {editor_name}"))
+            .label(format!("Open in {editor_short}"))
+            .compact()
             .primary()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                on_open_in_editor(open_path.clone(), open_editor_id.clone(), this, cx)
-            }))
+            .on_click(move |_, window, cx| {
+                on_open_ed(open_path.clone(), open_editor_id.clone(), window, cx)
+            })
             .into_any_element()
     };
 
-    // Editor dropdown selector
+    // Compact editor picker: chevron-only when primary CTA already says "Open in <editor>"
+    // to eliminate duplicated label text; shows short editor name when primary CTA is Pull/Lock/etc.
     let mut editor_menu = div().relative().flex().items_center().flex_shrink_0();
-    if props.present {
+    if repo.present {
+        let on_toggle = props.on_toggle_editor_menu.clone();
+        let mut trigger = div()
+            .id("repo-editor-trigger")
+            .h(px(26.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(11.5))
+            .font_medium()
+            .whitespace_nowrap();
+
+        trigger = if primary_is_open {
+            trigger.px(px(6.))
+        } else {
+            trigger.px_2().child(editor_short)
+        };
+
         editor_menu = editor_menu.child(
-            div()
-                .id("repo-editor-trigger")
-                .h(px(28.))
-                .px_2p5()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
-                .hover(|s| s.bg(cx.theme().muted))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .text_size(px(11.5))
-                .font_medium()
-                .child(editor_name)
+            trigger
                 .child(
                     chevron_down_icon()
                         .w(px(11.))
                         .h(px(11.))
                         .text_color(cx.theme().muted_foreground),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| on_toggle_editor_menu(this, cx))),
+                .on_click(move |_, window, cx| on_toggle(window, cx)),
         );
+
         if props.editor_menu_open {
             let mut menu_items = div().flex().flex_col().gap_0p5();
             for ed in props.editors {
                 let is_sel = ed.id == editor_id;
                 let pick_id = ed.id.to_string();
+                let on_pick = props.on_select_editor.clone();
                 let mut row = div()
                     .id(format!("repo-ed-{}", ed.id))
                     .cursor_pointer()
@@ -195,19 +211,24 @@ pub(super) fn render_inspector_header<
                     .bg(if is_sel {
                         cx.theme().muted
                     } else {
-                        cx.theme().secondary
+                        transparent_black()
                     })
-                    .hover(|s| s.bg(cx.theme().muted))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        on_select_editor(pick_id.clone(), this, cx)
-                    }))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, window, cx| on_pick(pick_id.clone(), window, cx))
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .min_w_0()
                             .gap_2()
                             .text_size(px(12.))
-                            .child(editor_icon(ed.icon_kind).w(px(13.)).h(px(13.)))
+                            .whitespace_nowrap()
+                            .child(
+                                editor_icon(ed.icon_kind)
+                                    .w(px(13.))
+                                    .h(px(13.))
+                                    .flex_shrink_0(),
+                            )
                             .child(ed.name),
                     );
                 if is_sel {
@@ -215,11 +236,13 @@ pub(super) fn render_inspector_header<
                         check_icon()
                             .w(px(12.))
                             .h(px(12.))
+                            .flex_shrink_0()
                             .text_color(cx.theme().primary),
                     );
                 }
                 menu_items = menu_items.child(row);
             }
+            let on_dismiss = props.on_toggle_editor_menu.clone();
             editor_menu = editor_menu.child(
                 deferred(
                     div()
@@ -232,9 +255,7 @@ pub(super) fn render_inspector_header<
                                 .left(px(-2000.))
                                 .w(px(5000.))
                                 .h(px(5000.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    on_toggle_editor_menu(this, cx)
-                                })),
+                                .on_click(move |_, window, cx| on_dismiss(window, cx)),
                         )
                         .child(
                             div()
@@ -243,7 +264,7 @@ pub(super) fn render_inspector_header<
                                 .top_full()
                                 .right_0()
                                 .mt_1p5()
-                                .w(px(196.))
+                                .w(px(210.))
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(cx.theme().border)
@@ -258,63 +279,79 @@ pub(super) fn render_inspector_header<
         }
     }
 
-    let mut meta_parts = vec![props.branch];
-    if let Some(ver) = props.version_tag {
-        meta_parts.push(ver);
-    }
-    if let Some(lang) = props.language {
-        meta_parts.push(lang);
-    }
-    meta_parts.push(
-        if props.is_private {
-            "Private"
-        } else {
-            "Public"
-        }
-        .to_string(),
-    );
+    let delta = format_ahead_behind(repo.ahead_count, repo.behind_count);
+    let mut meta = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap_1p5()
+        .text_size(px(11.))
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .child(branch_icon().w(px(11.)).h(px(11.)))
+                .child(repo.branch.clone()),
+        );
 
-    let check_key = props.key.clone();
-    let refresh_key = props.key.clone();
-    let mut secondary_actions = div().flex().items_center().flex_shrink_0().gap_1p5();
-    secondary_actions = secondary_actions
+    if let Some(d) = delta {
+        let delta_color = if repo.ahead_count.unwrap_or(0) > 0 && repo.behind_count.unwrap_or(0) > 0
+        {
+            cx.theme().danger
+        } else {
+            cx.theme().warning
+        };
+        meta = meta.child("·").child(
+            div()
+                .font_medium()
+                .text_color(delta_color)
+                .flex_shrink_0()
+                .child(d),
+        );
+    }
+    if let Some(ref ver) = repo.version_tag {
+        meta = meta.child("·").child(ver.clone());
+    }
+    if let Some(ref lang) = repo.language {
+        meta = meta.child("·").child(lang.clone());
+    }
+    meta = meta
+        .child("·")
+        .child(if repo.is_private { "Private" } else { "Public" });
+
+    let check_key = repo.key.clone();
+    let on_check = props.on_check_selected.clone();
+    let mut actions = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .flex_shrink_0()
+        .gap_1p5()
         .child(primary_cta)
         .child(editor_menu)
         .child(
             Button::new("repo-check-selected")
                 .icon(refresh_icon())
+                .compact()
                 .outline()
                 .tooltip("Check status")
                 .disabled(props.busy)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    on_check_selected(check_key.clone(), this, window, cx)
-                })),
+                .on_click(move |_, window, cx| on_check(check_key.clone(), window, cx)),
         );
-    if props.present {
-        secondary_actions = secondary_actions.child(
-            Button::new("repo-refresh-idx-hdr")
-                .label("Index")
-                .ghost()
-                .tooltip("Refresh Git index")
-                .disabled(props.busy)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    on_repository_action(
-                        refresh_key.clone(),
-                        RepositoryAction::RefreshIndex,
-                        this,
-                        window,
-                        cx,
-                    )
-                })),
-        );
-    }
-    if let Some(url) = props.browser_url {
-        secondary_actions = secondary_actions.child(
+
+    if let Some(ref url) = repo.browser_url {
+        let open_url = url.clone();
+        let on_open = props.on_open.clone();
+        actions = actions.child(
             Button::new("repo-open-browser")
                 .icon(external_link_icon())
+                .compact()
                 .ghost()
                 .tooltip("Open on provider")
-                .on_click(cx.listener(move |this, _, _, cx| on_open(url.clone(), this, cx))),
+                .on_click(move |_, window, cx| on_open(open_url.clone(), window, cx)),
         );
     }
 
@@ -335,13 +372,13 @@ pub(super) fn render_inspector_header<
                 .flex()
                 .items_center()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(200.))
                 .gap(px(11.))
                 .child(repo_icon_with_provider(
-                    &props.name,
+                    &repo.name,
                     38.,
-                    props.icon_path,
-                    Some(&props.provider),
+                    repo.icon_path.as_deref(),
+                    Some(&repo.provider),
                 ))
                 .child(
                     div()
@@ -362,24 +399,18 @@ pub(super) fn render_inspector_header<
                                         .font_semibold()
                                         .text_color(cx.theme().foreground)
                                         .truncate()
-                                        .child(props.name.clone()),
+                                        .child(repo.name.clone()),
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_size(px(11.))
                                         .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(format!("{}/{}", props.owner, props.name)),
+                                        .child(repo.owner.clone()),
                                 ),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .child(meta_parts.join(" · ")),
-                        ),
+                        .child(meta),
                 ),
         )
-        .child(secondary_actions)
+        .child(actions)
 }

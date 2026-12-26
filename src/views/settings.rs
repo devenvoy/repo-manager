@@ -1,18 +1,25 @@
 //! Application preferences rendered in a bounded macOS System Settings grouped layout.
+//!
+//! Kept aligned with the modeless Settings utility window (`views/settings_window`)
+//! by reusing the same card, row, swatch, and live contrast preview primitives.
 
+use crate::components::badge::{PillVariant, status_pill};
 use crate::components::icons::shield_icon;
 use crate::components::motion_button::Button;
 use crate::components::{segment_item, segmented_track};
 use crate::settings::{Appearance, HubViewMode, Settings, StartView};
-use crate::styles::{AccentPreset, metrics};
+use crate::styles::AccentPreset;
+use crate::styles::theme::{is_dark_theme, metrics};
+use crate::views::settings_window::appearance::render_accent_swatches;
+use crate::views::settings_window::preview::render_accent_preview_strip;
+use crate::views::settings_window::rows::{
+    divider_color, setting_info_row, setting_row, settings_card, settings_card_header,
+};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
-};
+use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings<
@@ -32,17 +39,19 @@ pub fn render_settings<
     on_save: FSave,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let is_dark = is_dark_theme(theme);
+    let divider = divider_color(is_dark);
+    let custom_hex = match settings.accent {
+        AccentPreset::Custom(hex) => Some(hex),
+        _ => None,
+    };
 
-    let appearance_group = div()
-        .rounded(px(metrics::RADIUS_CARD))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .overflow_hidden()
-        .child(group_head("Appearance", cx))
+    let appearance_group = settings_card(cx)
+        .child(settings_card_header("Appearance", cx))
         .child(setting_row(
             "Theme",
             "Carbon Dark, Soft Stone Light, or follow macOS.",
+            Some(divider),
             segmented_track(cx)
                 .child(segment_item(
                     "set-theme-dark",
@@ -75,48 +84,26 @@ pub fn render_settings<
         ))
         .child(setting_row(
             "Accent",
-            "Choose a swatch color or open Settings… (⌘,) for custom hex & preview.",
-            {
-                let dark = crate::styles::theme::is_dark_theme(theme);
-                let mut row = div().flex().items_center().gap_1p5();
-                for preset in AccentPreset::BUILTINS {
-                    let hex = preset.swatch_hex(dark);
-                    let sel = settings.accent == preset;
-                    row = row.child(
-                        div()
-                            .id(format!("set-swatch-{}", preset.label()))
-                            .cursor_pointer()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .rounded_full()
-                            .p(px(2.))
-                            .border_2()
-                            .border_color(if sel {
-                                theme.foreground
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                on_accent(this, preset, window, cx)
-                            }))
-                            .child(div().size_full().rounded_full().bg(crate::colors::rgb(hex))),
-                    );
-                }
-                row
-            },
+            "Pick a swatch or open Settings… (⌘,) for custom hex & tone picker.",
+            Some(divider),
+            render_accent_swatches(
+                "set-swatch",
+                settings.accent,
+                custom_hex,
+                false,
+                cx,
+                move |this, preset, window, cx| on_accent(this, preset, window, cx),
+            ),
             cx,
-        ));
+        ))
+        .child(render_accent_preview_strip(settings.accent, cx));
 
-    let defaults_group = div()
-        .rounded(px(metrics::RADIUS_CARD))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .overflow_hidden()
-        .child(group_head("Defaults", cx))
+    let defaults_group = settings_card(cx)
+        .child(settings_card_header("Defaults", cx))
         .child(setting_row(
             "Startup View",
             "Choose which view opens when launching Release Desk.",
+            Some(divider),
             segmented_track(cx)
                 .child(segment_item(
                     "start-projects",
@@ -139,6 +126,7 @@ pub fn render_settings<
         .child(setting_row(
             "Default Disk Layout",
             "Structure used for newly created projects on disk.",
+            None,
             segmented_track(cx)
                 .child(segment_item(
                     "layout-flat",
@@ -157,45 +145,60 @@ pub fn render_settings<
             cx,
         ));
 
-    let security_group = div()
-        .rounded(px(metrics::RADIUS_CARD))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .overflow_hidden()
+    let keychain_label = if cfg!(target_os = "macos") {
+        "macOS Keychain"
+    } else if cfg!(target_os = "windows") {
+        "Credential Manager"
+    } else {
+        "Secret Service"
+    };
+
+    let security_group = settings_card(cx)
         .child(
             div()
                 .px_3p5()
                 .py_2()
                 .border_b_1()
-                .border_color(theme.border.opacity(0.7))
-                .bg(theme.muted.opacity(0.5))
+                .border_color(divider)
+                .bg(theme.muted.opacity(0.55))
                 .flex()
                 .items_center()
                 .gap_1p5()
                 .child(shield_icon().w(px(13.)).h(px(13.)))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(11.))
                         .font_semibold()
                         .text_color(theme.muted_foreground)
-                        .child("Security & Local Paths"),
+                        .child("Storage & Security"),
                 ),
         )
-        .child(setting_info(
-            "Applications Directory",
-            &settings.applications_dir,
+        .child(setting_info_row(
+            "Applications Folder",
+            None,
+            Some(divider),
+            muted_path(&settings.applications_dir, cx),
             cx,
         ))
-        .child(setting_info("Managed Library", &settings.library_dir, cx))
-        .child(setting_info(
-            "Credential Store",
-            "macOS Keychain (per project)",
+        .child(setting_info_row(
+            "Managed Library",
+            None,
+            Some(divider),
+            muted_path(&settings.library_dir, cx),
             cx,
         ))
-        .child(setting_info(
+        .child(setting_info_row(
+            "Credentials",
+            None,
+            Some(divider),
+            status_pill(keychain_label, PillVariant::Success, true, theme),
+            cx,
+        ))
+        .child(setting_info_row(
             "Offline Backup",
-            ".release-desk/data.json",
+            None,
+            None,
+            muted_path(".release-desk/data.json", cx),
             cx,
         ));
 
@@ -238,7 +241,7 @@ pub fn render_settings<
                                         .text_size(px(12.))
                                         .text_color(theme.muted_foreground)
                                         .child(
-                                            "Appearance, defaults, and local security preferences.",
+                                            "Changes save automatically. Use Settings… (⌘,) for custom colors.",
                                         ),
                                 ),
                         )
@@ -255,82 +258,14 @@ pub fn render_settings<
         )
 }
 
-fn group_head<T: 'static>(title: &str, cx: &Context<T>) -> impl IntoElement {
+fn muted_path<T: 'static>(value: &str, cx: &Context<T>) -> impl IntoElement {
     div()
-        .px_3p5()
-        .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border.opacity(0.7))
-        .bg(cx.theme().muted.opacity(0.5))
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
         .text_size(px(11.5))
-        .font_semibold()
+        .font_medium()
         .text_color(cx.theme().muted_foreground)
-        .child(title.to_string())
-}
-
-fn setting_row<T: 'static>(
-    label: &str,
-    desc: &str,
-    control: impl IntoElement,
-    cx: &Context<T>,
-) -> impl IntoElement {
-    div()
-        .px_3p5()
-        .py_3()
-        .border_b_1()
-        .border_color(cx.theme().border.opacity(0.65))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_medium()
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(desc.to_string()),
-                ),
-        )
-        .child(control)
-}
-
-fn setting_info<T: 'static>(label: &str, value: &str, cx: &Context<T>) -> impl IntoElement {
-    div()
-        .px_3p5()
-        .py_2p5()
-        .border_b_1()
-        .border_color(cx.theme().border.opacity(0.65))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(cx.theme().muted_foreground)
-                .flex_shrink_0()
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(11.5))
-                .font_medium()
-                .text_color(cx.theme().foreground)
-                .child(value.to_string()),
-        )
+        .child(value.to_string())
 }

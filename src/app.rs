@@ -1104,6 +1104,36 @@ impl Render for ReleaseDesk {
             })
             .count();
 
+        let on_project_overview = self.tab == WorkspaceTab::ProjectHub
+            && !self.setup_active
+            && self.selected_project_id.is_some()
+            && self.project_section == ProjectSection::Overview;
+        let overview_model = if on_project_overview {
+            self.selected_project_id
+                .and_then(|id| self.projects.iter().find(|p| p.id == id))
+                .map(|project| {
+                    let runtime = self.jobs.project(project.id);
+                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    views::project_workspace::overview::build_overview_model(
+                        views::project_workspace::overview::OverviewInput {
+                            project,
+                            runtime,
+                            release_state: &self.release_state,
+                            disk_state:
+                                views::project_workspace::overview::detect_project_disk_state(
+                                    &project.directory,
+                                ),
+                            installer_extension: &self.settings.installer_extension,
+                            check_busy: runtime.is_some_and(|rt| rt.is_inspect_or_check_busy()),
+                            home: home.as_deref(),
+                            now_unix: views::project_workspace::overview::current_unix_secs(),
+                        },
+                    )
+                })
+        } else {
+            None
+        };
+
         let content = match self.tab {
             WorkspaceTab::AppStore => views::render_store(
                 &self.store_items,
@@ -1278,6 +1308,55 @@ impl Render for ReleaseDesk {
                     .and_then(|id| self.projects.iter().find(|project| project.id == id))
                 {
                     let section_content = match self.project_section {
+                        ProjectSection::Overview => {
+                            let available_width_px = f32::from(window.viewport_size().width)
+                                - if self.sidebar_open {
+                                    crate::styles::theme::metrics::SIDEBAR_W
+                                } else {
+                                    0.
+                                };
+                            overview_model.as_ref().map(|model| {
+                                views::project_workspace::overview::render_overview(
+                                    model,
+                                    available_width_px,
+                                    views::project_workspace::overview::OverviewActions {
+                                        on_section: |this: &mut Self, section, _window, cx| {
+                                            this.project_section = section;
+                                            if let Some(project_id) = this.selected_project_id {
+                                                this.prefetch_project_data(project_id, cx);
+                                            }
+                                            this.delete_confirm = false;
+                                            if section != ProjectSection::Releases {
+                                                this.release_type_menu_open = false;
+                                            }
+                                            cx.notify();
+                                        },
+                                        on_open_repo: |this: &mut Self, key, _window, cx| {
+                                            this.project_section = ProjectSection::Repositories;
+                                            if let Some(project_id) = this.selected_project_id {
+                                                this.prefetch_project_data(project_id, cx);
+                                            }
+                                            this.delete_confirm = false;
+                                            this.release_type_menu_open = false;
+                                            this.select_repository(key, cx);
+                                        },
+                                        on_inspect_lock: |this: &mut Self, key, window, cx| {
+                                            this.begin_repository_action(
+                                                key,
+                                                views::project_repository_status::RepositoryAction::RemoveStaleLocks,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                        on_import: |this: &mut Self, window, cx| {
+                                            this.import_local_repositories(window, cx);
+                                        },
+                                    },
+                                    cx,
+                                )
+                                .into_any_element()
+                            })
+                        }
                         ProjectSection::Sources => Some(
                             views::render_project_sources(
                                 &project.sources,
@@ -1621,7 +1700,7 @@ impl Render for ReleaseDesk {
         let on_hub_root = self.tab == WorkspaceTab::ProjectHub
             && !self.setup_active
             && self.selected_project_id.is_none();
-        let toolbar_actions = on_hub_root.then(|| {
+        let toolbar_actions = if on_hub_root {
             let can_import = !self.projects.is_empty();
             let mut import_btn = Button::new("toolbar-hub-import").label("Import…").outline();
             if can_import {
@@ -1650,15 +1729,41 @@ impl Render for ReleaseDesk {
                 .on_click(cx.listener(|this: &mut Self, _, window, cx| {
                     this.begin_setup(None, window, cx);
                 }));
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .flex_shrink_0()
-                .child(import_btn)
-                .child(new_btn)
-                .into_any_element()
-        });
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .child(import_btn)
+                    .child(new_btn)
+                    .into_any_element(),
+            )
+        } else {
+            overview_model.as_ref().map(|model| {
+                views::project_workspace::overview::render_overview_toolbar_actions(
+                    model,
+                    views::project_workspace::overview::OverviewToolbarActions {
+                        on_open_properties: |this: &mut Self, cx| {
+                            this.project_properties_id = this.selected_project_id;
+                            this.project_properties_tab =
+                                views::project_properties_dialog::ProjectPropertiesTab::General;
+                            cx.notify();
+                        },
+                        on_edit_project: |this: &mut Self, window, cx| {
+                            this.begin_setup(this.selected_project_id, window, cx)
+                        },
+                        on_pull_all: |this: &mut Self, window, cx| {
+                            this.pull_all_updates(window, cx)
+                        },
+                        on_check_updates: |this: &mut Self, _window, cx| {
+                            this.check_repository_updates(false, cx)
+                        },
+                    },
+                    cx,
+                )
+            })
+        };
         let body_row = body_row.child(
             div()
                 .flex()

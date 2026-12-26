@@ -2,24 +2,26 @@
 //!
 //! Replaces `Project Settings` as a duplicate sidebar page so users can inspect
 //! or edit project settings without losing their active repository or scroll position.
+//! Reuses shared row, chip, cache feedback, and animated toggle switch primitives from
+//! [`crate::views::project_workspace::settings`].
 
-use crate::components::card::property_row;
 use crate::components::icons::close_icon;
 use crate::components::motion_button::Button;
 use crate::controllers::git_controller::ProjectCacheStatus;
 use crate::styles::motion::animate_sheet_enter;
 use crate::styles::theme::{is_dark_theme, metrics, modal_scrim_color};
+use crate::views::project_workspace::settings::{
+    render_general_rows, render_maintenance_rows, row_divider_color, settings_row,
+};
 use crate::workspace::WorkspaceProject;
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, black, div, px, white,
 };
-use release_desk_core::project::DiskLayout;
 
 /// Active tab inside the modal Project Properties dialog.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,25 +62,15 @@ pub(crate) struct ProjectPropertiesActions<T: 'static> {
     pub on_request_delete: fn(&mut T, u128, &mut Window, &mut Context<T>),
 }
 
-fn layout_label(layout: DiskLayout) -> &'static str {
-    match layout {
-        DiskLayout::Flat => "Flat",
-        DiskLayout::Grouped => "Grouped",
-    }
-}
-
 fn render_general_tab<T: 'static>(
     project: &WorkspaceProject,
+    is_dark: bool,
+    divider: gpui_kit::Hsla,
     on_edit: fn(&mut T, u128, &mut Window, &mut Context<T>),
     cx: &Context<T>,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let pid = project.id;
-    let account = if project.account.trim().is_empty() {
-        "—"
-    } else {
-        project.account.as_str()
-    };
 
     div()
         .flex()
@@ -89,27 +81,21 @@ fn render_general_tab<T: 'static>(
                 .rounded(px(metrics::RADIUS_CARD))
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.background)
-                .px_3p5()
-                .py_1()
-                .child(property_row(
-                    "Folder",
-                    &project.directory.display().to_string(),
-                    theme,
-                ))
-                .child(property_row("Provider", project.provider.label(), theme))
-                .child(property_row("Account", account, theme))
-                .child(property_row(
-                    "Disk Layout",
-                    layout_label(project.disk_layout),
-                    theme,
+                .bg(theme.secondary)
+                .overflow_hidden()
+                .child(render_general_rows(
+                    project,
+                    "props-project-folder",
+                    is_dark,
+                    divider,
+                    cx,
                 )),
         )
         .child(
             div().flex().child(
                 Button::new("props-edit-project")
                     .label("Edit Provider & Folder…")
-                    .outline()
+                    .compact()
                     .on_click(
                         cx.listener(move |this, _, window, cx| on_edit(this, pid, window, cx)),
                     ),
@@ -120,247 +106,70 @@ fn render_general_tab<T: 'static>(
 fn render_maintenance_tab<T: 'static>(
     props: &ProjectPropertiesProps<'_>,
     actions: &ProjectPropertiesActions<T>,
+    divider: gpui_kit::Hsla,
     cx: &Context<T>,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let pid = props.project.id;
-    let cache_status = props.cache_status.filter(|status| status.project_id == pid);
-    let cache_running = cache_status.is_some_and(|status| status.running);
     let on_import = actions.on_import;
     let on_clear_cache = actions.on_clear_cache;
     let on_recreate_icons = actions.on_recreate_icons;
     let on_toggle_stale_refresh = actions.on_toggle_stale_refresh;
-    let stale_label = if props.auto_refresh_stale_index {
-        "On"
-    } else {
-        "Off"
-    };
 
     div()
         .rounded(px(metrics::RADIUS_CARD))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.background)
+        .bg(theme.secondary)
         .overflow_hidden()
-        .child(
-            div()
-                .p_3p5()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.65))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_medium()
-                                .child("Import existing repos"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.muted_foreground)
-                                .child("Scan folder for local Git checkouts."),
-                        ),
-                )
-                .child(
-                    Button::new("props-import-repos")
-                        .label("Scan…")
-                        .outline()
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                on_import(this, pid, window, cx)
-                            }),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .p_3p5()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.65))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_medium()
-                                        .child("Cache & icons"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.muted_foreground)
-                                        .child("Clear cached artwork or regenerate repo icons."),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .flex_shrink_0()
-                                .child(
-                                    Button::new("props-clear-cache")
-                                        .label(
-                                            if cache_running
-                                                && cache_status.is_some_and(|s| !s.recreate)
-                                            {
-                                                "Clearing…"
-                                            } else {
-                                                "Clear"
-                                            },
-                                        )
-                                        .outline()
-                                        .disabled(cache_running)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            on_clear_cache(this, pid, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("props-recreate-icons")
-                                        .label(
-                                            if cache_running
-                                                && cache_status.is_some_and(|s| s.recreate)
-                                            {
-                                                "Recreating…"
-                                            } else {
-                                                "Recreate"
-                                            },
-                                        )
-                                        .outline()
-                                        .disabled(cache_running)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            on_recreate_icons(this, pid, cx)
-                                        })),
-                                ),
-                        ),
-                )
-                .when_some(cache_status, |panel, status| {
-                    let color = if status.running {
-                        theme.warning
-                    } else if status.failed {
-                        theme.danger
-                    } else {
-                        theme.success
-                    };
-                    panel.child(
-                        div()
-                            .p_2p5()
-                            .rounded(px(metrics::RADIUS_CONTROL))
-                            .border_1()
-                            .border_color(color.opacity(0.32))
-                            .bg(color.opacity(0.08))
-                            .text_size(px(11.5))
-                            .text_color(color)
-                            .child(status.detail.clone()),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .p_3p5()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_medium()
-                                .child("Auto-refresh stale indexes"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.muted_foreground)
-                                .child("Low-priority 'git update-index --refresh' every 6h."),
-                        ),
-                )
-                .child(
-                    Button::new("props-toggle-stale-refresh")
-                        .label(stale_label)
-                        .outline()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            on_toggle_stale_refresh(this, pid, cx)
-                        })),
-                ),
-        )
+        .child(render_maintenance_rows(
+            pid,
+            props.auto_refresh_stale_index,
+            props.cache_status,
+            divider,
+            "props-import-repos",
+            "props-clear-cache",
+            "props-recreate-icons",
+            "props-toggle-stale-refresh",
+            move |this, window, cx| on_import(this, pid, window, cx),
+            move |this, cx| on_clear_cache(this, pid, cx),
+            move |this, cx| on_recreate_icons(this, pid, cx),
+            move |this, cx| on_toggle_stale_refresh(this, pid, cx),
+            cx,
+        ))
 }
 
 fn render_danger_tab<T: 'static>(
     project_id: u128,
+    is_dark: bool,
     on_request_delete: fn(&mut T, u128, &mut Window, &mut Context<T>),
     cx: &Context<T>,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let border = theme.danger.opacity(if is_dark { 0.34 } else { 0.30 });
+
     div()
         .rounded(px(metrics::RADIUS_CARD))
         .border_1()
-        .border_color(theme.danger.opacity(0.32))
-        .bg(theme.background)
+        .border_color(border)
+        .bg(theme.secondary)
         .overflow_hidden()
-        .child(
-            div()
-                .p_3p5()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_medium()
-                                .child("Delete project"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.muted_foreground)
-                                .child("Removes from Release Desk. Files on disk stay untouched."),
-                        ),
-                )
-                .child(
-                    Button::new("props-delete-project")
-                        .label("Delete…")
-                        .danger()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            on_request_delete(this, project_id, window, cx)
-                        })),
-                ),
-        )
+        .child(settings_row(
+            "Delete project",
+            "Removes from Release Desk. Files stay on disk.",
+            border,
+            true,
+            Button::new("props-delete-project")
+                .label("Delete…")
+                .danger()
+                .outline()
+                .compact()
+                .tooltip("Opens confirmation dialog before removing this project")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    on_request_delete(this, project_id, window, cx)
+                })),
+            cx,
+        ))
 }
 
 pub(crate) fn render_project_properties_dialog<T: 'static>(
@@ -370,11 +179,12 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
 ) -> impl IntoElement {
     let theme = cx.theme();
     let is_dark = is_dark_theme(theme);
-    let divider = if is_dark {
+    let chrome_divider = if is_dark {
         white().opacity(0.08)
     } else {
         black().opacity(0.09)
     };
+    let divider = row_divider_color(is_dark);
     let on_tab = actions.on_tab;
     let on_close = actions.on_close;
 
@@ -385,7 +195,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
         .px_4()
         .bg(theme.muted)
         .border_b_1()
-        .border_color(divider)
+        .border_color(chrome_divider)
         .flex_shrink_0();
 
     for tab in ProjectPropertiesTab::ALL {
@@ -417,13 +227,15 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
 
     let body = match props.tab {
         ProjectPropertiesTab::General => {
-            render_general_tab(props.project, actions.on_edit, cx).into_any_element()
+            render_general_tab(props.project, is_dark, divider, actions.on_edit, cx)
+                .into_any_element()
         }
         ProjectPropertiesTab::Maintenance => {
-            render_maintenance_tab(&props, &actions, cx).into_any_element()
+            render_maintenance_tab(&props, &actions, divider, cx).into_any_element()
         }
         ProjectPropertiesTab::DangerZone => {
-            render_danger_tab(props.project.id, actions.on_request_delete, cx).into_any_element()
+            render_danger_tab(props.project.id, is_dark, actions.on_request_delete, cx)
+                .into_any_element()
         }
     };
 
@@ -436,7 +248,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
         .rounded(px(metrics::RADIUS_MODAL))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.secondary)
+        .bg(theme.background)
         .shadow_lg()
         .overflow_hidden()
         .flex()
@@ -449,7 +261,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
                 .px_3p5()
                 .bg(theme.muted)
                 .border_b_1()
-                .border_color(divider)
+                .border_color(chrome_divider)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -470,6 +282,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
                     Button::new("close-project-properties")
                         .icon(close_icon().w(px(12.)).h(px(12.)))
                         .ghost()
+                        .compact()
                         .tooltip("Close Properties (Esc)")
                         .on_click(cx.listener(move |this, _, _, cx| on_close(this, cx))),
                 ),
@@ -488,7 +301,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
                 .px_4()
                 .py_2p5()
                 .border_t_1()
-                .border_color(divider)
+                .border_color(chrome_divider)
                 .bg(theme.muted)
                 .flex()
                 .items_center()
@@ -498,6 +311,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
                     Button::new("done-project-properties")
                         .label("Done")
                         .primary()
+                        .compact()
                         .on_click(cx.listener(move |this, _, _, cx| on_close(this, cx))),
                 ),
         );
@@ -521,6 +335,8 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::project_workspace::settings::disk_layout_label;
+    use release_desk_core::project::DiskLayout;
 
     #[test]
     fn properties_tabs_cover_general_maintenance_and_danger_zone() {
@@ -529,7 +345,7 @@ mod tests {
             .map(ProjectPropertiesTab::label)
             .collect();
         assert_eq!(labels, vec!["General", "Maintenance", "Danger Zone"]);
-        assert_eq!(layout_label(DiskLayout::Flat), "Flat");
-        assert_eq!(layout_label(DiskLayout::Grouped), "Grouped");
+        assert_eq!(disk_layout_label(DiskLayout::Flat), "Flat");
+        assert_eq!(disk_layout_label(DiskLayout::Grouped), "Grouped");
     }
 }
