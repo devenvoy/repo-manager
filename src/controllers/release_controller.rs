@@ -10,6 +10,22 @@ impl ReleaseDesk {
         cx.notify();
     }
 
+    pub(crate) fn clear_completed_release_downloads(&mut self, cx: &mut Context<Self>) {
+        let Some(project_id) = self.selected_project_id else {
+            return;
+        };
+        self.release_queue
+            .retain(|job| job.project_id != project_id || job.is_active());
+        if !self
+            .release_queue
+            .iter()
+            .any(|job| job.project_id == project_id)
+        {
+            self.release_queue_open = false;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn cancel_release_download(&mut self, key: String, cx: &mut Context<Self>) {
         if let Some(job) = self.release_queue.iter_mut().find(|job| job.key == key) {
             job.cancel.store(true, std::sync::atomic::Ordering::Release);

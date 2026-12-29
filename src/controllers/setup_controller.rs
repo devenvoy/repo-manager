@@ -434,8 +434,36 @@ impl ReleaseDesk {
         cx.notify();
     }
 
-    pub(crate) fn delete_selected_project(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_delete_confirm(
+        &mut self,
+        properties_project_id: Option<u128>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_properties_id = properties_project_id;
+        self.delete_confirm = true;
+        self.delete_confirm_error = None;
+        self.delete_confirm_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_confirm = false;
+        self.delete_confirm_error = None;
+        self.delete_confirm_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn delete_selected_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.delete_confirm {
+            return;
+        }
         let Some(id) = self.project_properties_id.or(self.selected_project_id) else {
+            self.cancel_delete_confirm(window, cx);
             return;
         };
         let Some(project_name) = self
@@ -444,19 +472,17 @@ impl ReleaseDesk {
             .find(|p| p.id == id)
             .map(|p| p.name.clone())
         else {
+            self.cancel_delete_confirm(window, cx);
             return;
         };
-        if !self.delete_confirm {
-            self.delete_confirm = true;
-            cx.notify();
-            return;
-        }
-        if self.delete_confirm_input.read(cx).value().trim() != project_name.trim() {
+        let typed = self.delete_confirm_input.read(cx).value();
+        if !crate::views::project_delete_dialog::delete_name_matches(&typed, &project_name) {
             return;
         }
         let mut updated = self.settings.clone();
         updated.projects.retain(|project| project.id != id);
         if let Err(error) = settings::save(&updated) {
+            self.delete_confirm_error = Some(error.clone());
             self.set_toast(StatusToast::error(error));
             cx.notify();
             return;
@@ -464,11 +490,43 @@ impl ReleaseDesk {
         self.projects = updated.projects.clone();
         self.settings = updated;
         self.jobs.remove_project(id);
-        if let Some(cache) = &self.repo_cache {
-            let _ = cache.delete_project(id);
+        if let Some(cache) = &self.repo_cache
+            && let Err(error) = cache.delete_project(id)
+        {
+            eprintln!("Warning: failed to clear cached rows for removed project {id}: {error}");
         }
+        self.cleanup_after_project_removed(id);
+        self.delete_confirm = false;
+        self.delete_confirm_error = None;
+        self.delete_confirm_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.set_toast(StatusToast::success(
+            "Project removed from Release Desk. Local files were left untouched.",
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn cleanup_after_project_removed(&mut self, id: u128) {
+        prune_deleted_project_history(&mut self.nav_history, &mut self.nav_index, id);
         if self.selected_project_id == Some(id) {
+            self.workspace_cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.workspace_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.workspace_revision = self.workspace_revision.wrapping_add(1);
             self.selected_project_id = None;
+            self.project_section = ProjectSection::Overview;
+            self.tab = crate::state::WorkspaceTab::ProjectHub;
+            self.release_state = Default::default();
+            self.release_busy = false;
+            self.release_type_busy = false;
+            self.release_type_menu_open = false;
+            self.release_scroll_handle
+                .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+            self.release_scroll_generation
+                .set(self.release_scroll_generation.get().wrapping_add(1));
+            self.source_dialog = crate::views::project_sources::SourceDialog::Closed;
+            self.repository_action_dialog = None;
+            self.import_dialog = None;
         }
         if self.expanded_project_id == Some(id) {
             self.expanded_project_id = None;
@@ -476,11 +534,20 @@ impl ReleaseDesk {
         if self.project_properties_id == Some(id) {
             self.project_properties_id = None;
         }
-        self.delete_confirm = false;
-        self.set_toast(StatusToast::success(
-            "Project removed. Files on disk were left in place.",
-        ));
-        cx.notify();
+        if self.editing_project_id == Some(id) {
+            self.editing_project_id = None;
+            self.setup_active = false;
+        }
+        if self.git_update_project_id == Some(id) {
+            self.git_update_project_id = None;
+        }
+        if self
+            .project_cache_status
+            .as_ref()
+            .is_some_and(|status| status.project_id == id)
+        {
+            self.project_cache_status = None;
+        }
     }
 
     pub(crate) fn change_selected_project(
@@ -513,5 +580,129 @@ impl ReleaseDesk {
             ));
         }
         cx.notify();
+    }
+}
+
+pub(crate) fn prune_deleted_project_history(
+    history: &mut Vec<crate::app::NavLocation>,
+    index: &mut usize,
+    deleted_id: u128,
+) {
+    let is_deleted = |loc: &crate::app::NavLocation| matches!(loc, crate::app::NavLocation::Project(pid, _) if *pid == deleted_id);
+    let old_index = (*index).min(history.len().saturating_sub(1));
+    let current_deleted = history.get(old_index).is_some_and(is_deleted);
+    let mut removed_before = 0usize;
+    let mut cursor = 0usize;
+    history.retain(|loc| {
+        let drop = is_deleted(loc);
+        if drop && cursor < old_index {
+            removed_before += 1;
+        }
+        cursor += 1;
+        !drop
+    });
+    if history.is_empty() {
+        history.push(crate::app::NavLocation::ProjectHub);
+        *index = 0;
+        return;
+    }
+    let adjusted = old_index
+        .saturating_sub(removed_before)
+        .min(history.len() - 1);
+    if current_deleted {
+        if let Some(hub_pos) = history
+            .iter()
+            .position(|loc| *loc == crate::app::NavLocation::ProjectHub)
+        {
+            *index = hub_pos;
+        } else {
+            history.push(crate::app::NavLocation::ProjectHub);
+            *index = history.len() - 1;
+        }
+    } else {
+        *index = adjusted;
+    }
+}
+
+#[cfg(test)]
+mod delete_history_tests {
+    use super::prune_deleted_project_history;
+    use crate::app::NavLocation;
+    use crate::workspace::ProjectSection;
+
+    #[test]
+    fn prunes_deleted_project_and_preserves_current_other_location() {
+        let mut history = vec![
+            NavLocation::ProjectHub,
+            NavLocation::Project(1, ProjectSection::Overview),
+            NavLocation::AppStore,
+            NavLocation::Project(1, ProjectSection::Releases),
+            NavLocation::Project(2, ProjectSection::Repositories),
+        ];
+        let mut index = 4;
+
+        prune_deleted_project_history(&mut history, &mut index, 1);
+
+        assert_eq!(
+            history,
+            vec![
+                NavLocation::ProjectHub,
+                NavLocation::AppStore,
+                NavLocation::Project(2, ProjectSection::Repositories),
+            ]
+        );
+        assert_eq!(
+            history[index],
+            NavLocation::Project(2, ProjectSection::Repositories)
+        );
+    }
+
+    #[test]
+    fn navigates_to_project_hub_when_current_project_is_deleted() {
+        let mut history = vec![
+            NavLocation::ProjectHub,
+            NavLocation::Project(1, ProjectSection::Overview),
+            NavLocation::AppStore,
+        ];
+        let mut index = 1;
+
+        prune_deleted_project_history(&mut history, &mut index, 1);
+
+        assert_eq!(
+            history,
+            vec![NavLocation::ProjectHub, NavLocation::AppStore]
+        );
+        assert_eq!(history[index], NavLocation::ProjectHub);
+    }
+
+    #[test]
+    fn restores_project_hub_when_all_history_entries_are_deleted() {
+        let mut history = vec![NavLocation::Project(7, ProjectSection::Overview)];
+        let mut index = 0;
+
+        prune_deleted_project_history(&mut history, &mut index, 7);
+
+        assert_eq!(history, vec![NavLocation::ProjectHub]);
+        assert_eq!(index, 0);
+    }
+
+    #[test]
+    fn appends_project_hub_when_current_project_deleted_without_existing_hub() {
+        let mut history = vec![
+            NavLocation::Project(2, ProjectSection::Overview),
+            NavLocation::Project(1, ProjectSection::Overview),
+        ];
+        let mut index = 1;
+
+        prune_deleted_project_history(&mut history, &mut index, 1);
+
+        assert_eq!(
+            history,
+            vec![
+                NavLocation::Project(2, ProjectSection::Overview),
+                NavLocation::ProjectHub,
+            ]
+        );
+        assert_eq!(history[index], NavLocation::ProjectHub);
     }
 }

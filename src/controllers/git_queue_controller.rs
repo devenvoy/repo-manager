@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_QUEUE_ITEM: AtomicU64 = AtomicU64::new(1);
 const PULL_WORKERS: usize = 2;
+const PULL_WORKERS_PER_VOLUME: usize = 1;
 
 enum QueueEvent {
     Started(String),
@@ -25,6 +26,14 @@ enum QueueEvent {
 impl ReleaseDesk {
     pub(crate) fn toggle_git_update_queue(&mut self, cx: &mut Context<Self>) {
         self.git_update_queue_open = !self.git_update_queue_open;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_completed_git_updates(&mut self, cx: &mut Context<Self>) {
+        self.git_update_queue.retain(|job| job.status.is_active());
+        if self.git_update_queue.is_empty() {
+            self.git_update_queue_open = false;
+        }
         cx.notify();
     }
 
@@ -173,90 +182,100 @@ impl ReleaseDesk {
             let mut guard = WorkerDropGuard::new(move || {
                 let _ = tx_guard.send(QueueEvent::AllDone);
             });
-            crate::modules::parallel::map_bounded(&work, PULL_WORKERS, |(target, key, cancel)| {
-                if cancel.load(Ordering::Acquire) {
+            // Serialize pulls sharing the same physical/network volume to avoid thrashing slow
+            // external drives or network shares, while still allowing different volumes in parallel.
+            crate::modules::parallel::map_bounded_per_host(
+                &work,
+                PULL_WORKERS,
+                PULL_WORKERS_PER_VOLUME,
+                |(target, _, _)| {
+                    crate::modules::scheduler_service::volume_key_for_path(&target.path)
+                },
+                |(target, key, cancel)| {
+                    if cancel.load(Ordering::Acquire) {
+                        let _ = tx.send(QueueEvent::Finished {
+                            key: key.clone(),
+                            outcome: Box::new(Err("cancelled".into())),
+                            cancelled: true,
+                        });
+                        return;
+                    }
+                    let _ = tx.send(QueueEvent::Started(key.clone()));
+                    let result =
+                        crate::repository_git::pull_existing_cancellable(target, cancel, |stage| {
+                            let _ = tx.send(QueueEvent::Progress(key.clone(), stage));
+                        });
+                    let cancelled = cancel.load(Ordering::Acquire)
+                        && matches!(&result, Err(error) if error == "Git operation cancelled");
+                    let outcome = match result {
+                        Ok(release_desk_git::SyncOutcome::Skipped(state)) => {
+                            let status = RepositoryStatus {
+                                key: target.key.clone(),
+                                destination: release_desk_git::classify_destination(
+                                    &target.project_root,
+                                    &target.path,
+                                ),
+                                state: Ok(state.clone()),
+                                fetched: true,
+                            };
+                            let rec = crate::repository_git::record_from_status(
+                                project_id,
+                                target,
+                                &status,
+                                cached_records.get(&target.key),
+                                &icon_map,
+                                true,
+                            );
+                            Ok((rec, format!("Skipped ({:?})", state.status)))
+                        }
+                        Ok(release_desk_git::SyncOutcome::AlreadyCurrent) => {
+                            let mut status = crate::repository_git::inspect_refs_status(target);
+                            status.fetched = status.state.is_ok();
+                            let rec = crate::repository_git::record_from_status(
+                                project_id,
+                                target,
+                                &status,
+                                cached_records.get(&target.key),
+                                &icon_map,
+                                true,
+                            );
+                            Ok((rec, "Already current".into()))
+                        }
+                        Ok(release_desk_git::SyncOutcome::FastForwarded { .. }) => {
+                            let mut status = crate::repository_git::inspect_refs_status(target);
+                            status.fetched = status.state.is_ok();
+                            let rec = crate::repository_git::record_from_status(
+                                project_id,
+                                target,
+                                &status,
+                                cached_records.get(&target.key),
+                                &icon_map,
+                                true,
+                            );
+                            Ok((rec, "Updated".into()))
+                        }
+                        Ok(release_desk_git::SyncOutcome::Cloned { .. }) => {
+                            let mut status = crate::repository_git::inspect(target);
+                            status.fetched = status.state.is_ok();
+                            let rec = crate::repository_git::record_from_status(
+                                project_id,
+                                target,
+                                &status,
+                                cached_records.get(&target.key),
+                                &icon_map,
+                                true,
+                            );
+                            Ok((rec, "Cloned".into()))
+                        }
+                        Err(error) => Err(error),
+                    };
                     let _ = tx.send(QueueEvent::Finished {
                         key: key.clone(),
-                        outcome: Box::new(Err("cancelled".into())),
-                        cancelled: true,
+                        outcome: Box::new(outcome),
+                        cancelled,
                     });
-                    return;
-                }
-                let _ = tx.send(QueueEvent::Started(key.clone()));
-                let result =
-                    crate::repository_git::pull_existing_cancellable(target, cancel, |stage| {
-                        let _ = tx.send(QueueEvent::Progress(key.clone(), stage));
-                    });
-                let cancelled = cancel.load(Ordering::Acquire)
-                    && matches!(&result, Err(error) if error == "Git operation cancelled");
-                let outcome = match result {
-                    Ok(release_desk_git::SyncOutcome::Skipped(state)) => {
-                        let status = RepositoryStatus {
-                            key: target.key.clone(),
-                            destination: release_desk_git::classify_destination(
-                                &target.project_root,
-                                &target.path,
-                            ),
-                            state: Ok(state.clone()),
-                            fetched: true,
-                        };
-                        let rec = crate::repository_git::record_from_status(
-                            project_id,
-                            target,
-                            &status,
-                            cached_records.get(&target.key),
-                            &icon_map,
-                            true,
-                        );
-                        Ok((rec, format!("Skipped ({:?})", state.status)))
-                    }
-                    Ok(release_desk_git::SyncOutcome::AlreadyCurrent) => {
-                        let mut status = crate::repository_git::inspect(target);
-                        status.fetched = status.state.is_ok();
-                        let rec = crate::repository_git::record_from_status(
-                            project_id,
-                            target,
-                            &status,
-                            cached_records.get(&target.key),
-                            &icon_map,
-                            true,
-                        );
-                        Ok((rec, "Already current".into()))
-                    }
-                    Ok(release_desk_git::SyncOutcome::FastForwarded { .. }) => {
-                        let mut status = crate::repository_git::inspect(target);
-                        status.fetched = status.state.is_ok();
-                        let rec = crate::repository_git::record_from_status(
-                            project_id,
-                            target,
-                            &status,
-                            cached_records.get(&target.key),
-                            &icon_map,
-                            true,
-                        );
-                        Ok((rec, "Updated".into()))
-                    }
-                    Ok(release_desk_git::SyncOutcome::Cloned { .. }) => {
-                        let mut status = crate::repository_git::inspect(target);
-                        status.fetched = status.state.is_ok();
-                        let rec = crate::repository_git::record_from_status(
-                            project_id,
-                            target,
-                            &status,
-                            cached_records.get(&target.key),
-                            &icon_map,
-                            true,
-                        );
-                        Ok((rec, "Cloned".into()))
-                    }
-                    Err(error) => Err(error),
-                };
-                let _ = tx.send(QueueEvent::Finished {
-                    key: key.clone(),
-                    outcome: Box::new(outcome),
-                    cancelled,
-                });
-            });
+                },
+            );
             guard.disarm();
             let _ = tx.send(QueueEvent::AllDone);
         });

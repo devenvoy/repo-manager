@@ -24,6 +24,7 @@ pub struct ReleasePresentation {
     pub downloaded: Option<DownloadedRelease>,
     pub local_state: LocalAssetState,
     pub update_available: bool,
+    pub is_prerelease: bool,
     pub archived_file: Option<(String, u64)>,
 }
 
@@ -45,9 +46,106 @@ impl Default for ReleasePresentation {
             downloaded: None,
             local_state: LocalAssetState::Missing,
             update_available: false,
+            is_prerelease: false,
             archived_file: None,
         }
     }
+}
+
+/// Returns `true` when a release is flagged as prerelease or its tag looks like a
+/// nightly/alpha/beta/rc/canary/dev/pre/snapshot build.
+pub fn is_prerelease_or_nightly(release: &WorkspaceRelease) -> bool {
+    if release.is_prerelease == Some(true) {
+        return true;
+    }
+    tag_is_prerelease_or_nightly(&release.tag_name)
+}
+
+pub fn tag_is_prerelease_or_nightly(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    const TOKENS: &[&str] = &[
+        "nightly",
+        "alpha",
+        "beta",
+        "rc",
+        "canary",
+        "dev",
+        "pre",
+        "prerelease",
+        "snapshot",
+    ];
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| {
+            TOKENS.iter().any(|tok| {
+                part == *tok
+                    || ((*tok == "rc" || *tok == "beta" || *tok == "alpha" || *tok == "pre")
+                        && part.strip_prefix(tok).is_some_and(|rest| {
+                            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+                        }))
+            })
+        })
+}
+
+fn parse_release_version(tag: &str) -> Option<(Vec<u64>, bool)> {
+    let mut s = tag.trim();
+    if let Some((_, tail)) = s.rsplit_once('/') {
+        s = tail;
+    }
+    let bytes = s.as_bytes();
+    let start = bytes.iter().position(|b| b.is_ascii_digit())?;
+    let tail = &s[start..];
+    let mut nums = Vec::new();
+    let mut rest = tail;
+    loop {
+        let len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if len == 0 {
+            break;
+        }
+        nums.push(rest[..len].parse::<u64>().ok()?);
+        rest = &rest[len..];
+        if let Some(after_dot) = rest.strip_prefix('.')
+            && after_dot.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        {
+            rest = after_dot;
+        } else {
+            break;
+        }
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    while nums.len() < 3 {
+        nums.push(0);
+    }
+    let is_pre = tag_is_prerelease_or_nightly(tag);
+    Some((nums, is_pre))
+}
+
+/// Compare two release tags and return `true` only when `latest` is strictly newer than `current`.
+/// Avoids treating equivalent tags like `v0.22.0` vs `0.22.0` or `wordcraft-v0.22.0` vs `v0.22.0`
+/// (or an older tag) as an available update.
+pub fn is_newer_release_tag(latest: &str, current: &str) -> bool {
+    let latest_trim = latest.trim();
+    let current_trim = current.trim();
+    if latest_trim.eq_ignore_ascii_case(current_trim) {
+        return false;
+    }
+    if let (Some((l_nums, l_pre)), Some((c_nums, c_pre))) = (
+        parse_release_version(latest_trim),
+        parse_release_version(current_trim),
+    ) {
+        if l_nums != c_nums {
+            return l_nums > c_nums;
+        }
+        // Same numeric version: stable supersedes prerelease, never the reverse.
+        if l_pre != c_pre {
+            return !l_pre && c_pre;
+        }
+        return false;
+    }
+    let norm = |s: &str| s.trim().trim_start_matches(['v', 'V']).to_ascii_lowercase();
+    norm(latest_trim) != norm(current_trim)
 }
 
 /// Build the filesystem-backed portion of the release shelf in one background pass.
@@ -90,19 +188,28 @@ pub fn build_release_presentations(
                     .to_ascii_lowercase()
                     .ends_with(&format!(".{extension}")),
             };
-            let latest = releases
-                .iter()
-                .filter(|release| !release.is_draft)
-                .find_map(|release| {
-                    release
-                        .assets
-                        .iter()
-                        .find(|asset| matches_format(asset))
-                        .map(|asset| (release, asset))
-                });
+            let find_latest = |only_stable: bool| {
+                releases
+                    .iter()
+                    .filter(|release| {
+                        !release.is_draft && (!only_stable || !is_prerelease_or_nightly(release))
+                    })
+                    .find_map(|release| {
+                        release
+                            .assets
+                            .iter()
+                            .find(|asset| matches_format(asset))
+                            .map(|asset| (release, asset))
+                    })
+            };
+            let (latest, is_prerelease) = match find_latest(true) {
+                Some(found) => (Some(found), false),
+                None => (find_latest(false), true),
+            };
             let (latest_release, target_asset) = latest.map_or((None, None), |(release, asset)| {
                 (Some(release), Some(asset))
             });
+            let is_prerelease = latest_release.is_some() && is_prerelease;
             let local_state = match (latest_release, target_asset) {
                 (Some(release), Some(asset)) => local_asset_state(
                     project_directory,
@@ -116,7 +223,9 @@ pub fn build_release_presentations(
             };
             let downloaded = releases
                 .iter()
-                .filter(|release| !release.is_draft)
+                .filter(|release| {
+                    !release.is_draft && (is_prerelease || !is_prerelease_or_nightly(release))
+                })
                 .find_map(|release| {
                     release
                         .assets
@@ -142,9 +251,12 @@ pub fn build_release_presentations(
                             })
                         })
                 });
-            let update_available = latest_release
-                .zip(downloaded.as_ref())
-                .is_some_and(|(latest, current)| latest.tag_name != current.tag);
+            let update_available = !is_prerelease
+                && latest_release
+                    .zip(downloaded.as_ref())
+                    .is_some_and(|(latest, current)| {
+                        is_newer_release_tag(&latest.tag_name, &current.tag)
+                    });
             let archived_file =
                 local_archived_files(project_directory, &repository.repository, &extension)
                     .into_iter()
@@ -158,6 +270,7 @@ pub fn build_release_presentations(
                 downloaded,
                 local_state,
                 update_available,
+                is_prerelease,
                 archived_file,
             }
         },
@@ -297,5 +410,61 @@ mod tests {
         assert!(presentations[0].latest_tag.is_none());
         assert!(presentations[0].asset.is_none());
         assert_eq!(presentations[0].local_state, LocalAssetState::Missing);
+    }
+
+    #[test]
+    fn prerelease_and_nightly_tags_are_separated_and_version_comparison_avoids_false_updates() {
+        assert!(tag_is_prerelease_or_nightly("v0.11.0-nightly.20261223"));
+        assert!(tag_is_prerelease_or_nightly("nightly-2026-12-01"));
+        assert!(tag_is_prerelease_or_nightly("v2.0.0-rc1"));
+        assert!(tag_is_prerelease_or_nightly("v1.0.0-beta.2"));
+        assert!(!tag_is_prerelease_or_nightly("v0.22.0"));
+        assert!(!tag_is_prerelease_or_nightly("artcraft-v0.41.1"));
+
+        assert!(!is_newer_release_tag("v0.22.0", "0.22.0"));
+        assert!(!is_newer_release_tag("wordcraft-v0.22.0", "v0.22.0"));
+        assert!(!is_newer_release_tag("v0.21.0", "v0.22.0"));
+        assert!(!is_newer_release_tag("v0.22.0-nightly", "v0.22.0"));
+        assert!(is_newer_release_tag("v0.22.0", "v0.21.9"));
+        assert!(is_newer_release_tag("v0.22.0", "v0.22.0-rc1"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let repos = vec![
+            RepositoryReleases {
+                provider: "github".into(),
+                owner: "storytold".into(),
+                repository: "fieldcraft".into(),
+                result: Ok(vec![release(
+                    "v0.11.0-nightly.20261223",
+                    "2026-12-23T00:00:00Z",
+                    vec![asset("fieldcraft-0.11.0-nightly.dmg", 10)],
+                )]),
+            },
+            RepositoryReleases {
+                provider: "github".into(),
+                owner: "storytold".into(),
+                repository: "wordcraft".into(),
+                result: Ok(vec![
+                    release(
+                        "v0.23.0-nightly.20261229",
+                        "2026-12-29T00:00:00Z",
+                        vec![asset("wordcraft-0.23.0-nightly.dmg", 10)],
+                    ),
+                    release(
+                        "v0.22.0",
+                        "2026-12-23T00:00:00Z",
+                        vec![asset("wordcraft-0.22.0.dmg", 10)],
+                    ),
+                ]),
+            },
+        ];
+        let presentations = build_release_presentations(temp.path(), &repos, "dmg");
+        assert!(presentations[0].is_prerelease);
+        assert_eq!(
+            presentations[0].latest_tag.as_deref(),
+            Some("v0.11.0-nightly.20261223")
+        );
+        assert!(!presentations[1].is_prerelease);
+        assert_eq!(presentations[1].latest_tag.as_deref(), Some("v0.22.0"));
     }
 }

@@ -285,6 +285,7 @@ pub fn render_header<T: 'static>(
     let sidebar_btn = Button::new("nav-toggle-sidebar")
         .icon(sidebar_icon.w(px(14.)).h(px(14.)).flex_shrink_0())
         .ghost()
+        .debounce_ms(80)
         .tooltip(sidebar_tip)
         .on_click(cx.listener(move |this, _, _, cx| on_toggle_sidebar(this, cx)));
 
@@ -292,6 +293,7 @@ pub fn render_header<T: 'static>(
     let mut back_btn = Button::new("nav-back")
         .icon(chevron_left_icon())
         .ghost()
+        .debounce_ms(80)
         .tooltip(back_tip);
     if props.can_go_back {
         back_btn = back_btn.on_click(cx.listener(move |this, _, _, cx| on_back(this, cx)));
@@ -303,6 +305,7 @@ pub fn render_header<T: 'static>(
     let mut fwd_btn = Button::new("nav-fwd")
         .icon(chevron_right_icon())
         .ghost()
+        .debounce_ms(80)
         .tooltip(fwd_tip);
     if props.can_go_forward {
         fwd_btn = fwd_btn.on_click(cx.listener(move |this, _, _, cx| on_forward(this, cx)));
@@ -396,9 +399,21 @@ pub fn render_header<T: 'static>(
                         .items_center()
                         .gap_0p5()
                         .flex_shrink_0()
-                        .child(sidebar_btn)
-                        .child(back_btn)
-                        .child(fwd_btn),
+                        .child(
+                            div()
+                                .debug_selector(|| "nav-toggle-sidebar-wrap".into())
+                                .child(sidebar_btn),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "nav-back-wrap".into())
+                                .child(back_btn),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "nav-fwd-wrap".into())
+                                .child(fwd_btn),
+                        ),
                 )
                 .child(
                     div()

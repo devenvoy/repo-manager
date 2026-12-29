@@ -38,6 +38,7 @@ pub(super) enum ReleaseRowGroup {
     Updates,
     Available,
     Latest,
+    Prerelease,
 }
 
 impl ReleaseRowGroup {
@@ -46,6 +47,7 @@ impl ReleaseRowGroup {
             Self::Updates => "UPDATES",
             Self::Available => "AVAILABLE",
             Self::Latest => "UP TO DATE",
+            Self::Prerelease => "NIGHTLY / PRERELEASE",
         }
     }
 }
@@ -58,6 +60,7 @@ pub(super) struct ReleasesSummary {
     pub mismatches: usize,
     pub available: usize,
     pub latest: usize,
+    pub prereleases: usize,
     pub failed: Vec<(String, String)>,
 }
 
@@ -67,7 +70,7 @@ impl ReleasesSummary {
         if self.matched == 0 {
             return None;
         }
-        let mut parts = Vec::with_capacity(4);
+        let mut parts = Vec::with_capacity(5);
         if self.updates > 0 {
             parts.push(if self.updates == 1 {
                 "1 update".to_string()
@@ -87,6 +90,9 @@ impl ReleasesSummary {
         }
         if self.latest > 0 {
             parts.push(format!("{} up to date", self.latest));
+        }
+        if self.prereleases > 0 {
+            parts.push(format!("{} prerelease", self.prereleases));
         }
         Some(parts.join(" · "))
     }
@@ -192,7 +198,9 @@ pub(super) fn display_version_tag(tag: &str, repo: &str) -> String {
 }
 
 pub(super) fn classify_row_group(presentation: &ReleasePresentation) -> ReleaseRowGroup {
-    if matches!(
+    if presentation.is_prerelease {
+        ReleaseRowGroup::Prerelease
+    } else if matches!(
         presentation.local_state,
         LocalAssetState::SizeMatches | LocalAssetState::PresentSizeUnknown
     ) {
@@ -333,7 +341,7 @@ fn render_group_divider(
     };
     let tint = match group {
         ReleaseRowGroup::Updates => theme.warning.opacity(if is_dark { 0.06 } else { 0.07 }),
-        ReleaseRowGroup::Available | ReleaseRowGroup::Latest => {
+        ReleaseRowGroup::Available | ReleaseRowGroup::Latest | ReleaseRowGroup::Prerelease => {
             if is_dark {
                 white().opacity(0.025)
             } else {
@@ -343,7 +351,9 @@ fn render_group_divider(
     };
     let label_color = match group {
         ReleaseRowGroup::Updates => theme.warning,
-        ReleaseRowGroup::Available | ReleaseRowGroup::Latest => theme.muted_foreground,
+        ReleaseRowGroup::Available | ReleaseRowGroup::Latest | ReleaseRowGroup::Prerelease => {
+            theme.muted_foreground
+        }
     };
 
     div()
@@ -488,7 +498,7 @@ pub(super) fn render_releases_table<T: 'static>(
 
     let mut summary = ReleasesSummary::default();
     let mut entries = Vec::with_capacity(repositories.len());
-    let mut group_counts = [0usize; 3];
+    let mut group_counts = [0usize; 4];
 
     for (repo_index, (repository, presentation)) in
         repositories.iter().zip(presentations).enumerate()
@@ -519,6 +529,10 @@ pub(super) fn render_releases_table<T: 'static>(
             ReleaseRowGroup::Latest => {
                 group_counts[2] += 1;
                 summary.latest += 1;
+            }
+            ReleaseRowGroup::Prerelease => {
+                group_counts[3] += 1;
+                summary.prereleases += 1;
             }
         }
         entries.push((group, repo_index, repository, presentation, asset));
@@ -552,6 +566,7 @@ pub(super) fn render_releases_table<T: 'static>(
                 ReleaseRowGroup::Updates => group_counts[0],
                 ReleaseRowGroup::Available => group_counts[1],
                 ReleaseRowGroup::Latest => group_counts[2],
+                ReleaseRowGroup::Prerelease => group_counts[3],
             };
             table = table.child(render_group_divider(group, count, is_dark, cx.theme()));
         }
@@ -935,10 +950,13 @@ pub(super) fn bulk_download_requests(state: &ReleaseViewState) -> Vec<ReleaseDow
             .iter()
             .zip(presentations)
             .filter_map(|(repository, presentation)| {
-                if matches!(
-                    presentation.local_state,
-                    LocalAssetState::SizeMatches | LocalAssetState::PresentSizeUnknown
-                ) {
+                // Keep nightly/prerelease builds out of bulk stable downloads.
+                if presentation.is_prerelease
+                    || matches!(
+                        presentation.local_state,
+                        LocalAssetState::SizeMatches | LocalAssetState::PresentSizeUnknown
+                    )
+                {
                     return None;
                 }
                 let asset = presentation.asset.as_ref()?;
@@ -1043,6 +1061,7 @@ mod tests {
             mismatches: 0,
             available: 2,
             latest: 2,
+            prereleases: 0,
             failed: Vec::new(),
         };
         assert_eq!(

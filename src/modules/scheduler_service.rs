@@ -142,6 +142,30 @@ pub fn volume_dev_for_path(path: &Path) -> u64 {
     0
 }
 
+/// Cross-platform volume identity key used to prevent concurrent local Git scans/merges from
+/// thrashing the same physical disk, USB drive, or network mount.
+pub fn volume_key_for_path(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        format!("dev:{}", volume_dev_for_path(path))
+    }
+    #[cfg(windows)]
+    {
+        if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+            return format!(
+                "win:{}",
+                prefix.as_os_str().to_string_lossy().to_ascii_uppercase()
+            );
+        }
+        "win:default".to_string()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        "default".to_string()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct VolumeState {
     limit: usize,
@@ -621,5 +645,20 @@ mod tests {
             limiter_after_idle.current_limit(dev, false, Some(&cache)),
             2
         );
+    }
+
+    #[test]
+    fn volume_key_for_path_is_stable_for_siblings_on_same_volume() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let a = temp.path().join("repo-a");
+        let b = temp.path().join("repo-b");
+        std::fs::create_dir_all(&a).expect("dir a");
+        std::fs::create_dir_all(&b).expect("dir b");
+        let key_a = volume_key_for_path(&a);
+        let key_b = volume_key_for_path(&b);
+        assert!(!key_a.is_empty());
+        assert_eq!(key_a, key_b);
+        // Missing nested path walks up to its existing parent volume.
+        assert_eq!(volume_key_for_path(&a.join("nonexistent")), key_a);
     }
 }

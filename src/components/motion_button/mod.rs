@@ -231,30 +231,34 @@ impl RenderOnce for Button {
             content = content.child(label);
         }
 
-        surface = surface.child(content);
+        let animated_content = if presses > 0 && !pressed {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(content)
+                .with_animation(
+                    ElementId::Name(format!("btn-spring-{id_tag}-{presses}").into()),
+                    Animation::new(Duration::from_millis(SPRING_MS)),
+                    |el, t| {
+                        let offset = (1.0 - spring_settle(t)) * 1.5;
+                        el.relative().top(px(offset))
+                    },
+                )
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
+
+        surface = surface.child(animated_content);
 
         if let Some(tooltip_text) = self.tooltip {
             surface = surface
                 .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx));
         }
 
-        let interactive =
-            bind_interactions(surface, visual, is_disabled, self.debounce, self.on_click);
-
-        if presses > 0 && !pressed {
-            interactive
-                .with_animation(
-                    ElementId::Name(format!("btn-spring-{id_tag}-{presses}").into()),
-                    Animation::new(Duration::from_millis(SPRING_MS)),
-                    |el, t| {
-                        let offset = (1.0 - spring_settle(t)) * 1.5;
-                        el.top(px(offset))
-                    },
-                )
-                .into_any_element()
-        } else {
-            interactive.into_any_element()
-        }
+        bind_interactions(surface, visual, is_disabled, self.debounce, self.on_click)
+            .into_any_element()
     }
 }
 

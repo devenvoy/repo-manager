@@ -156,7 +156,7 @@ impl<D: DiskImagePort> InstallMacOsAppUseCase<D> {
             });
         }
 
-        let source_app = mount_point.join(&app_bundle_name);
+        let source_app = resolve_bundle_in_mount(mount_point, &app_bundle_name)?;
         let source_inside_mount = mount_point
             .canonicalize()
             .ok()
@@ -263,18 +263,67 @@ impl<D: DiskImagePort> InstallMacOsAppUseCase<D> {
     }
 }
 
+fn resolve_bundle_in_mount(
+    mount_point: &Path,
+    expected_bundle_name: &str,
+) -> Result<PathBuf, DomainError> {
+    let exact = mount_point.join(expected_bundle_name);
+    if exact.exists() {
+        return Ok(exact);
+    }
+    if let Ok(entries) = fs::read_dir(mount_point) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_string_lossy()
+                .eq_ignore_ascii_case(expected_bundle_name)
+                && entry.file_type().is_ok_and(|ty| ty.is_dir())
+            {
+                return Ok(entry.path());
+            }
+        }
+    }
+    Err(DomainError::PortFailure {
+        port: "Installer",
+        message: format!(
+            "bundle {expected_bundle_name} not found in mounted volume {}",
+            mount_point.display()
+        ),
+    })
+}
+
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
         let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
+        if ty.is_symlink() {
+            copy_symlink(&src_path, &dst_path)?;
+        } else if ty.is_dir() {
+            copy_dir_all(&src_path, &dst_path)?;
         } else {
-            fs::copy(entry.path(), dst.join(entry.file_name()))?;
+            fs::copy(&src_path, &dst_path)?;
         }
     }
     Ok(())
+}
+
+fn copy_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let target = fs::read_link(src)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, dst)
+    }
+    #[cfg(windows)]
+    {
+        if src.is_dir() {
+            std::os::windows::fs::symlink_dir(&target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(&target, dst)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -330,5 +379,61 @@ mod tests {
             detached_flag.load(Ordering::SeqCst),
             "disk image was detached"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_from_dmg_preserves_framework_symlinks_and_matches_case_insensitively() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dmg_file = temp.path().join("OpenIDEA_0.1.63_aarch64.dmg");
+        fs::write(&dmg_file, b"fake dmg content").unwrap();
+
+        let fake_mount = temp.path().join("fake_volume");
+        let framework = fake_mount.join("OpenIDEA.app/Contents/Frameworks/DockTile.framework");
+        let version_a = framework.join("Versions/A/Resources");
+        fs::create_dir_all(&version_a).unwrap();
+        fs::write(version_a.join("Info.plist"), b"framework-info").unwrap();
+        fs::write(framework.join("Versions/A/DockTile"), b"binary").unwrap();
+        symlink("A", framework.join("Versions/Current")).unwrap();
+        symlink("Versions/Current/Resources", framework.join("Resources")).unwrap();
+        symlink("Versions/Current/DockTile", framework.join("DockTile")).unwrap();
+
+        let apps_dir = temp.path().join("Applications");
+        let old_app = apps_dir.join("openidea.app/Contents");
+        fs::create_dir_all(&old_app).unwrap();
+        fs::write(old_app.join("Info.plist"), b"old-version").unwrap();
+
+        let detached_flag = Arc::new(AtomicBool::new(false));
+        let use_case = InstallMacOsAppUseCase::new(
+            MockDiskImage {
+                mount_point: fake_mount,
+                detached: detached_flag.clone(),
+            },
+            apps_dir.clone(),
+        );
+        let installed = use_case
+            .install_from_dmg(&dmg_file, "openidea.app")
+            .expect("update with framework symlinks should succeed");
+
+        let installed_fw = installed.join("Contents/Frameworks/DockTile.framework");
+        assert_eq!(
+            fs::read_link(installed_fw.join("Versions/Current")).unwrap(),
+            PathBuf::from("A")
+        );
+        assert_eq!(
+            fs::read_link(installed_fw.join("Resources")).unwrap(),
+            PathBuf::from("Versions/Current/Resources")
+        );
+        assert_eq!(
+            fs::read_link(installed_fw.join("DockTile")).unwrap(),
+            PathBuf::from("Versions/Current/DockTile")
+        );
+        assert_eq!(
+            fs::read(installed_fw.join("Resources/Info.plist")).unwrap(),
+            b"framework-info"
+        );
+        assert!(detached_flag.load(Ordering::SeqCst));
     }
 }

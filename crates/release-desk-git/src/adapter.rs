@@ -88,7 +88,6 @@ impl GitPort for SystemGitPort {
                     message: e.to_string(),
                 })?;
 
-        // If not cloned or error, fail early
         if origin.status == CloneStatus::NotCloned || origin.status == CloneStatus::Error {
             return Err(DomainError::PortFailure {
                 port: "Git",
@@ -98,7 +97,6 @@ impl GitPort for SystemGitPort {
 
         let remote_url = match self.client.inspect(path, default_branch) {
             Ok(_) => {
-                // Fetch origin remote URL
                 let out = std::process::Command::new("git")
                     .current_dir(path)
                     .args(["remote", "get-url", "origin"])

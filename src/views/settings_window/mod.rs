@@ -52,7 +52,7 @@ impl SettingsTab {
     fn content_height(self) -> f32 {
         match self {
             Self::General => 232.,
-            Self::Appearance => 596.,
+            Self::Appearance => 648.,
             Self::Security => 348.,
         }
     }

@@ -13,7 +13,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Window, black, div, px, white,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, black, deferred, div, point,
+    px, white,
 };
 use std::sync::atomic::Ordering;
 
@@ -270,6 +271,7 @@ pub(crate) fn render<T: 'static>(
     on_toggle: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
     on_cancel: impl Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
     on_cancel_all: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
+    on_clear_completed: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
 ) -> impl IntoElement {
     let GitUpdateQueueProps {
         queue,
@@ -295,14 +297,14 @@ pub(crate) fn render<T: 'static>(
         (finished as f32 / total as f32).clamp(0.0, 1.0)
     };
 
+    // Lift the snackbar above the 36px Repositories footer bar (`Auto-fetch / Pull / Check`).
     let mut root = div()
         .absolute()
-        .inset_0()
-        .items_end()
-        .justify_end()
-        .p_5()
+        .bottom(px(52.))
+        .right(px(20.))
         .flex()
         .flex_col()
+        .items_end()
         .gap_2();
     if total > 0 && !open {
         let mut snackbar = Button::new("git-update-queue-snackbar")
@@ -466,14 +468,27 @@ pub(crate) fn render<T: 'static>(
                     .truncate()
                     .child(format_git_summary(counts)),
             );
-        if cancellable_remaining > 0 {
-            summary_row = summary_row.child(
-                Button::new("cancel-all-git-updates")
-                    .label("Cancel remaining")
-                    .compact()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, _, cx| on_cancel_all(this, cx))),
-            );
+        if cancellable_remaining > 0 || finished > 0 {
+            let mut actions = div().flex().items_center().gap_1p5().flex_shrink_0();
+            if finished > 0 {
+                actions = actions.child(
+                    Button::new("clear-completed-git-updates")
+                        .label("Clear completed")
+                        .compact()
+                        .outline()
+                        .on_click(cx.listener(move |this, _, _, cx| on_clear_completed(this, cx))),
+                );
+            }
+            if cancellable_remaining > 0 {
+                actions = actions.child(
+                    Button::new("cancel-all-git-updates")
+                        .label("Cancel remaining")
+                        .compact()
+                        .outline()
+                        .on_click(cx.listener(move |this, _, _, cx| on_cancel_all(this, cx))),
+                );
+            }
+            summary_row = summary_row.child(actions);
         }
 
         let mut dialog_body = div()
@@ -505,112 +520,131 @@ pub(crate) fn render<T: 'static>(
         }
 
         root = root.child(
-            div()
-                .id("git-update-queue-backdrop")
-                .debug_selector(|| "git-update-queue-backdrop".into())
-                .occlude()
-                .absolute()
-                .inset_0()
-                .p_4()
-                .bg(modal_scrim_color(is_dark))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation()
-                })
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx)))
-                .child(
-                    div()
-                        .id("git-update-queue-dialog")
-                        .debug_selector(|| "git-update-queue-dialog".into())
-                        .occlude()
-                        .w_full()
-                        .max_w(px(520.))
-                        .max_h(max_dialog_h)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .rounded(px(metrics::RADIUS_MODAL))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary)
-                        .shadow_lg()
-                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation()
-                        })
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .h(px(40.))
-                                .px_4()
-                                .border_b_1()
-                                .border_color(divider)
-                                .bg(cx.theme().muted)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_semibold()
-                                                .text_color(cx.theme().foreground)
-                                                .child("Repository update queue"),
-                                        )
-                                        .when_some(
-                                            (total > 0).then(|| {
-                                                format!(
-                                                    "{total} {}",
-                                                    if total == 1 { "repo" } else { "repos" }
-                                                )
-                                            }),
-                                            |el, count_label| {
-                                                el.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .font_features(tabular_nums())
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(count_label),
-                                                )
-                                            },
-                                        ),
-                                )
-                                .child(
-                                    Button::new("close-git-update-queue")
-                                        .icon(close_icon().w(px(12.)).h(px(12.)))
-                                        .compact()
-                                        .ghost()
-                                        .tooltip("Close queue")
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| on_toggle(this, cx)),
-                                        ),
-                                ),
-                        )
-                        .child(dialog_body)
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .min_h(px(64.))
-                                .max_h(available_list_h)
-                                .p_3()
-                                .flex()
-                                .flex_col()
-                                .min_h_0()
-                                .debug_selector(|| "git-update-queue-rows-viewport".into())
-                                .child(rows)
-                                .vertical_scrollbar(scroll_handle),
-                        ),
-                ),
+            deferred(
+                anchored()
+                    .position(point(px(0.), px(0.)))
+                    .snap_to_window()
+                    .child(
+                        div()
+                            .id("git-update-queue-backdrop")
+                            .debug_selector(|| "git-update-queue-backdrop".into())
+                            .occlude()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(viewport.width)
+                            .h(viewport.height)
+                            .p_4()
+                            .bg(modal_scrim_color(is_dark))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| on_toggle(this, cx)))
+                            .child(
+                                div()
+                                    .id("git-update-queue-dialog")
+                                    .debug_selector(|| "git-update-queue-dialog".into())
+                                    .occlude()
+                                    .w_full()
+                                    .max_w(px(520.))
+                                    .max_h(max_dialog_h)
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .rounded(px(metrics::RADIUS_MODAL))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(cx.theme().secondary)
+                                    .shadow_lg()
+                                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .h(px(40.))
+                                            .px_4()
+                                            .border_b_1()
+                                            .border_color(divider)
+                                            .bg(cx.theme().muted)
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_semibold()
+                                                            .text_color(cx.theme().foreground)
+                                                            .child("Repository update queue"),
+                                                    )
+                                                    .when_some(
+                                                        (total > 0).then(|| {
+                                                            format!(
+                                                                "{total} {}",
+                                                                if total == 1 {
+                                                                    "repo"
+                                                                } else {
+                                                                    "repos"
+                                                                }
+                                                            )
+                                                        }),
+                                                        |el, count_label| {
+                                                            el.child(
+                                                                div()
+                                                                    .text_size(px(11.))
+                                                                    .font_features(tabular_nums())
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
+                                                                    )
+                                                                    .child(count_label),
+                                                            )
+                                                        },
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("close-git-update-queue")
+                                                    .icon(close_icon().w(px(12.)).h(px(12.)))
+                                                    .compact()
+                                                    .ghost()
+                                                    .tooltip("Close queue")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| on_toggle(this, cx),
+                                                    )),
+                                            ),
+                                    )
+                                    .child(dialog_body)
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .w_full()
+                                            .min_h(px(64.))
+                                            .max_h(available_list_h)
+                                            .p_3()
+                                            .flex()
+                                            .flex_col()
+                                            .min_h_0()
+                                            .debug_selector(|| {
+                                                "git-update-queue-rows-viewport".into()
+                                            })
+                                            .child(rows)
+                                            .vertical_scrollbar(scroll_handle),
+                                    ),
+                            ),
+                    ),
+            )
+            .priority(100),
         );
     }
     root

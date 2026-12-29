@@ -281,6 +281,7 @@ pub(crate) fn render_live_releases<T: 'static>(
     on_toggle_expand: impl Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
     on_toggle_queue: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
     on_cancel_queue_item: impl Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
+    on_clear_completed_queue: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
 ) -> impl IntoElement {
     let ReleaseShelfControls {
         busy,
@@ -760,6 +761,7 @@ pub(crate) fn render_live_releases<T: 'static>(
             cx,
             on_toggle_queue,
             on_cancel_queue_item,
+            on_clear_completed_queue,
         ))
 }
 

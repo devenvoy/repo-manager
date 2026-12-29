@@ -71,7 +71,12 @@ impl StoreApp {
     }
 
     pub fn display_category(&self) -> String {
-        self.category.clone()
+        let trimmed = self.category.trim();
+        if trimmed.eq_ignore_ascii_case("Other") {
+            infer_category(&self.description).to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 
     pub fn is_app_listing(&self) -> bool {
@@ -139,6 +144,123 @@ impl StoreApp {
             _ => false,
         }
     }
+}
+
+fn infer_category(description: &str) -> &'static str {
+    let text = format!(" {} ", description.to_ascii_lowercase());
+    let has_word = |word: &str| {
+        text.match_indices(word).any(|(idx, matched)| {
+            let before = text[..idx].chars().next_back();
+            let after = text[idx + matched.len()..].chars().next();
+            !before.is_some_and(|ch| ch.is_ascii_alphanumeric())
+                && !after.is_some_and(|ch| ch.is_ascii_alphanumeric())
+        })
+    };
+    let has_any = |terms: &[&str]| terms.iter().any(|term| has_word(term));
+
+    if has_any(&[
+        "ide",
+        "code editor",
+        "keymap",
+        "developer",
+        "claude code",
+        "codex",
+        "editorconfig",
+        "code rules",
+        "lint",
+        "compiler",
+        "debugger",
+        "terminal",
+        "git client",
+        "api client",
+        "sdk",
+        "devtools",
+        "bootloader",
+        "fastboot",
+    ]) {
+        return "Developer Tools";
+    }
+    if has_any(&[
+        "video editor",
+        "nonlinear video",
+        "audio workstation",
+        "digital audio",
+        "media server",
+        "mediaserver",
+        "media player",
+        "video player",
+        "music player",
+        "ffmpeg",
+        "libass",
+        "subtitle",
+        "downloading videos",
+        "podcast",
+        "streaming",
+        "upscale",
+        "super-resolution",
+    ]) {
+        return "Video & Audio";
+    }
+    if has_any(&[
+        "cad",
+        "3d",
+        "vector art",
+        "photo editor",
+        "image editor",
+        "layout design",
+        "interface design",
+        "prototyping",
+        "motion graphics",
+        "compositing",
+        "material designer",
+        "texture painting",
+        "electronics design",
+        "kicad",
+        "design canvas",
+        "modeler",
+        "artists",
+        "designers",
+        "graphic design",
+        "illustration",
+        "pixel art",
+    ]) {
+        return "Design";
+    }
+    if has_any(&[
+        "word processor",
+        "spreadsheet",
+        "presentations",
+        "slide shows",
+        "pdf reader",
+        "pdf editor",
+        "project management",
+        "accounting",
+        "e-invoices",
+        "e-invoice",
+        "invoices",
+        "note-taking",
+        "calendar",
+        "task manager",
+    ]) {
+        return "Productivity";
+    }
+    if has_any(&[
+        "download manager",
+        "app launcher",
+        "launcher",
+        "backup",
+        "archive",
+        "clipboard",
+        "window manager",
+        "file manager",
+        "password manager",
+        "system monitor",
+        "utility",
+        "utilities",
+    ]) {
+        return "Utilities";
+    }
+    "Other"
 }
 
 fn app_title(repository: &str) -> String {
@@ -317,7 +439,10 @@ pub fn apps_for_project(project: &WorkspaceProject, repos: &[RepositoryReleases]
             let releases = repo.result.as_ref().ok()?;
             let releases: Vec<_> = releases
                 .iter()
-                .filter(|release| !release.is_draft && !release.is_prerelease.unwrap_or(false))
+                .filter(|release| {
+                    !release.is_draft
+                        && !crate::workspace_releases::is_prerelease_or_nightly(release)
+                })
                 .map(|release| store_release(&project.directory, release))
                 .collect();
             if releases.is_empty() {
@@ -357,7 +482,7 @@ pub fn apps_for_project(project: &WorkspaceProject, repos: &[RepositoryReleases]
             let category = manifest
                 .category
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "Other".to_string());
+                .unwrap_or_else(|| infer_category(&description).to_string());
             let icon_path = manifest
                 .icon
                 .as_deref()
@@ -783,5 +908,27 @@ mod tests {
         app.releases[0].assets[0].download_url =
             "https://github.com/owner/other/releases/download/v1/sample.dmg".into();
         assert!(!app.is_app_listing());
+    }
+
+    #[test]
+    fn infer_category_classifies_generic_descriptions_and_preserves_manifest_override() {
+        assert_eq!(
+            infer_category("The IDE you know, rebuilt in Rust. IntelliJ IDEA-style keymap"),
+            "Developer Tools"
+        );
+        assert_eq!(
+            infer_category("An open-source photo editor written from scratch in pure Rust"),
+            "Design"
+        );
+        assert_eq!(
+            infer_category("An open-source nonlinear video editor written from scratch"),
+            "Video & Audio"
+        );
+        assert_eq!(
+            infer_category("An open-source, clean-room spreadsheet in pure Rust"),
+            "Productivity"
+        );
+        assert_eq!(infer_category("The App Launcher"), "Utilities");
+        assert_eq!(infer_category("Documentation of something."), "Other");
     }
 }

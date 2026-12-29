@@ -458,11 +458,32 @@ impl ReleaseDesk {
                                     )),
                                     Err(error) => {
                                         eprintln!("Store install failed for {app_name}: {error}");
-                                        let text = if error.starts_with("Connect the provider account")
+                                        let lower = error.to_ascii_lowercase();
+                                        let text = if error
+                                            .starts_with("Connect the provider account")
                                         {
                                             error
+                                        } else if lower.contains("dns error")
+                                            || lower.contains("failed to lookup address")
+                                            || lower.contains("network is unreachable")
+                                            || lower.contains("connection refused")
+                                            || lower.contains("timed out")
+                                        {
+                                            format!(
+                                                "No downloaded installer found for {app_name}, and you appear to be offline."
+                                            )
                                         } else {
-                                            format!("Couldn't install {app_name}. Please try again.")
+                                            let detail = error.trim();
+                                            if detail.is_empty() {
+                                                format!("Couldn't install {app_name}. Please try again.")
+                                            } else {
+                                                let short = if detail.chars().count() > 140 {
+                                                    format!("{}…", detail.chars().take(140).collect::<String>())
+                                                } else {
+                                                    detail.to_string()
+                                                };
+                                                format!("Couldn't install {app_name}: {short}")
+                                            }
                                         };
                                         StatusToast::error(text)
                                     }

@@ -23,6 +23,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, black, div, px, white,
 };
 
+const SHEET_MAX_H: f32 = 560.;
+const BODY_MAX_H: f32 = 438.;
+
 /// Active tab inside the modal Project Properties dialog.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProjectPropertiesTab {
@@ -244,7 +247,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
         .relative()
         .w(px(520.))
         .max_w_full()
-        .max_h(px(560.))
+        .max_h(px(SHEET_MAX_H))
         .rounded(px(metrics::RADIUS_MODAL))
         .border_1()
         .border_color(theme.border)
@@ -253,6 +256,7 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
         .overflow_hidden()
         .flex()
         .flex_col()
+        .debug_selector(|| "project-properties-sheet-box".into())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(
@@ -290,11 +294,17 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
         .child(tabs_row)
         .child(
             div()
-                .flex_1()
-                .min_h_0()
+                .w_full()
+                .max_h(px(BODY_MAX_H))
+                .debug_selector(|| "project-properties-scroll".into())
                 .overflow_y_scrollbar()
-                .p_4()
-                .child(body),
+                .child(
+                    div()
+                        .w_full()
+                        .p_4()
+                        .debug_selector(|| "project-properties-body".into())
+                        .child(body),
+                ),
         )
         .child(
             div()
@@ -333,19 +343,5 @@ pub(crate) fn render_project_properties_dialog<T: 'static>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::views::project_workspace::settings::disk_layout_label;
-    use release_desk_core::project::DiskLayout;
-
-    #[test]
-    fn properties_tabs_cover_general_maintenance_and_danger_zone() {
-        let labels: Vec<&str> = ProjectPropertiesTab::ALL
-            .into_iter()
-            .map(ProjectPropertiesTab::label)
-            .collect();
-        assert_eq!(labels, vec!["General", "Maintenance", "Danger Zone"]);
-        assert_eq!(disk_layout_label(DiskLayout::Flat), "Flat");
-        assert_eq!(disk_layout_label(DiskLayout::Grouped), "Grouped");
-    }
-}
+#[path = "project_properties_dialog_tests.rs"]
+mod tests;

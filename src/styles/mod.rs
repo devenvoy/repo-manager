@@ -14,8 +14,9 @@ pub use color::{
 };
 pub use css::CssExt;
 pub use motion::{
-    EXPAND_MS, HOVER_MS, NAV_MS, PRESS_MS, SHEET_MS, SPRING_MS, animate_expand_enter,
-    animate_page_enter, animate_sheet_enter, ease_out_cubic, ease_out_quint, lerp, spring_settle,
+    EXPAND_MS, HOVER_MS, NAV_MS, PRESS_MS, SHEET_MS, SIDEBAR_MS, SPRING_MS, animate_expand_enter,
+    animate_page_enter, animate_sheet_enter, animate_sidebar_panel, ease_out_cubic, ease_out_quint,
+    lerp, spring_settle,
 };
 pub use theme::{apply_theme, icon_ring_color, is_dark_theme, modal_scrim_color};
 pub use tokens::{metrics, palette};

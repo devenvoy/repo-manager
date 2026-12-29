@@ -18,6 +18,8 @@ pub const EXPAND_MS: u64 = 180;
 pub const NAV_MS: u64 = 200;
 /// Modal sheet / dialog entrance.
 pub const SHEET_MS: u64 = 190;
+/// Sidebar slide & fade open/close transition.
+pub const SIDEBAR_MS: u64 = 200;
 /// Crisp tactile button release settle.
 pub const SPRING_MS: u64 = 200;
 
@@ -89,6 +91,35 @@ pub fn animate_sheet_enter(
     )
 }
 
+/// Smoothly animates a sidebar container's width and opacity between collapsed (`0px`) and expanded (`target_width`).
+/// When `anim_gen == 0` (initial mount), renders directly in its resting state without playing an entrance animation.
+pub fn animate_sidebar_panel(
+    anim_gen: u64,
+    opening: bool,
+    target_width: f32,
+    element: impl IntoElement + StyledExtMarker,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+    let (from_w, to_w, from_op, to_op) = if opening {
+        (0.0, target_width, 0.0, 1.0)
+    } else {
+        (target_width, 0.0, 1.0, 0.0)
+    };
+    if anim_gen == 0 {
+        return element.w(px(to_w)).opacity(to_op).into_any_element();
+    }
+    element
+        .with_animation(
+            ElementId::Name(format!("sidebar-slide-{anim_gen}").into()),
+            Animation::new(Duration::from_millis(SIDEBAR_MS)).with_easing(ease_out_quint),
+            move |el, t| {
+                el.w(px(lerp(from_w, to_w, t)))
+                    .opacity(lerp(from_op, to_op, t))
+            },
+        )
+        .into_any_element()
+}
+
 /// Helper marker trait for GPUI elements supporting `with_animation` and styling.
 pub trait StyledExtMarker: gpui_kit::Styled + gpui_kit::AnimationExt + Sized + 'static {}
 impl<T: gpui_kit::Styled + gpui_kit::AnimationExt + Sized + 'static> StyledExtMarker for T {}
@@ -99,7 +130,9 @@ mod tests {
 
     #[test]
     fn motion_durations_stay_snappy() {
-        for ms in [PRESS_MS, HOVER_MS, EXPAND_MS, NAV_MS, SHEET_MS, SPRING_MS] {
+        for ms in [
+            PRESS_MS, HOVER_MS, EXPAND_MS, NAV_MS, SHEET_MS, SIDEBAR_MS, SPRING_MS,
+        ] {
             assert!((95..=220).contains(&ms), "duration {ms}ms outside 95..=220");
         }
     }

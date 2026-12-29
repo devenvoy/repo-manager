@@ -87,6 +87,7 @@ pub(crate) fn render_download_queue<T: 'static>(
     cx: &Context<T>,
     on_toggle: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
     on_cancel: impl Fn(String, &mut T, &mut Context<T>) + Copy + 'static,
+    on_clear_completed: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
 ) -> impl IntoElement {
     let DownloadQueueProps {
         queue,
@@ -350,14 +351,40 @@ pub(crate) fn render_download_queue<T: 'static>(
                                                     ),
                                             )
                                             .child(
-                                                Button::new("close-release-queue")
-                                                    .icon(close_icon().w(px(12.)).h(px(12.)))
-                                                    .compact()
-                                                    .ghost()
-                                                    .tooltip("Close queue")
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| on_toggle(this, cx),
-                                                    )),
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .flex_shrink_0()
+                                                    .when(counts.done + counts.failed > 0, |el| {
+                                                        el.child(
+                                                            Button::new(
+                                                                "clear-completed-release-queue",
+                                                            )
+                                                            .label("Clear completed")
+                                                            .compact()
+                                                            .outline()
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    on_clear_completed(this, cx)
+                                                                },
+                                                            )),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        Button::new("close-release-queue")
+                                                            .icon(
+                                                                close_icon().w(px(12.)).h(px(12.)),
+                                                            )
+                                                            .compact()
+                                                            .ghost()
+                                                            .tooltip("Close queue")
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    on_toggle(this, cx)
+                                                                },
+                                                            )),
+                                                    ),
                                             ),
                                     )
                                     .child(
